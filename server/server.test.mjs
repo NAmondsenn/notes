@@ -502,16 +502,42 @@ test('summary: a body that is not JSON is refused before it is read', async () =
   }
 })
 
-test('summary: over 10 MB gets 413 and the slot is freed', async (t) => {
+test('summary: over 10 MB gets 413 and the slot is freed', async () => {
   const gf = await startFakeGetFlashed(answer(200, { text: 'x' }))
   const notes = await startNotes({ FLASHCARDS_URL: gf.url })
   try {
-    const res = await notes.post(bigSummaryBody(10 * MB + 1024))
-    t.diagnostic(`over-limit upload: ${res.status ?? res.error?.code}`)
-    assert.ok(res.status === 413 || res.error, `refused (got ${res.status ?? res.error?.code})`)
+    // A real fetch with a stated length: the answer is a readable 413 with a message.
+    const res = await fetch(`${notes.base}/api/summary`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${notes.token}` },
+      body: bigSummaryBody(10 * MB + 1024),
+    })
+    assert.equal(res.status, 413)
+    assert.equal((await res.json()).error, 'That note is too big to summarise.')
     assert.equal(gf.seen.length, 0, 'nothing reached GetFlashed')
     const next = await notes.post(summaryBody())
     assert.equal(next.status, 200, 'the next summary is not stuck on the one-at-a-time flag')
+
+    // A body sent in chunks has no length to check, so it is cut off at the limit: a dropped
+    // connection rather than a 413. The slot is still freed.
+    const big = bigSummaryBody(10 * MB + 1024)
+    const chunked = new ReadableStream({
+      start(c) {
+        for (let at = 0; at < big.length; at += 256 * 1024) c.enqueue(big.subarray(at, at + 256 * 1024))
+        c.close()
+      },
+    })
+    await assert.rejects(
+      fetch(`${notes.base}/api/summary`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${notes.token}` },
+        body: chunked,
+        duplex: 'half',
+      }),
+    )
+    assert.equal(gf.seen.length, 1, 'only the small request that followed reached GetFlashed')
+    assert.equal((await notes.post(summaryBody())).status, 200, 'the slot is free after the cut-off')
+    assert.ok(!/aborted/.test(notes.output()), 'no stack trace is logged for it')
     // Just under the limit still goes through.
     assert.equal((await notes.post(bigSummaryBody(10 * MB - 4096))).status, 200)
   } finally {
@@ -629,6 +655,7 @@ test('summary: a browser disconnect aborts the upstream call and frees the slot'
       return res.status === 429 ? null : res
     })
     assert.equal(after.status, 200)
+    assert.ok(!/aborted|Error/.test(notes.output()), 'a browser leaving mid-upload logs nothing')
   } finally {
     await notes.stop()
     await gf.close()
@@ -732,6 +759,113 @@ test('pictures still upload whole, with a stated length and with a chunked body'
       const got = await fetch(put.url, { headers: { Authorization: `Bearer ${notes.token}` } })
       assert.ok(Buffer.from(await got.arrayBuffer()).equals(bytes))
     }
+  } finally {
+    await notes.stop()
+  }
+})
+
+test('summary: a stalled upload frees the slot at its own deadline', async () => {
+  const gf = await startFakeGetFlashed(answer(200, { text: 'x' }))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url, FLASHCARDS_UPLOAD_TIMEOUT_MS: '800' })
+  const socket = net.connect(Number(new URL(notes.base).port), '127.0.0.1')
+  socket.on('error', () => {})
+  try {
+    // Declares 10 MB, sends 9 bytes, then holds the connection open.
+    const started = Date.now()
+    socket.write(
+      `POST /api/summary HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: ${10 * MB - 4096}\r\nAuthorization: Bearer ${notes.token}\r\n\r\n{"title":`,
+    )
+    await sleep(300)
+    assert.equal((await notes.post(summaryBody())).status, 429, 'the stalled upload holds the slot')
+    const free = await until('the slot to be free', async () => {
+      const res = await notes.post(summaryBody())
+      return res.status === 429 ? null : res
+    }, 3000)
+    assert.equal(free.status, 200)
+    assert.ok(Date.now() - started < 2500, `freed after ${Date.now() - started} ms`)
+    assert.ok(!/aborted|Error/.test(notes.output()), 'nothing is logged for it')
+  } finally {
+    socket.destroy()
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test("summary: GetFlashed refusing this server's key is a 502, not a 401", async () => {
+  const gf = await startFakeGetFlashed(answer(401, { error: 'Not authorised' }))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const res = await notes.post(summaryBody())
+    assert.equal(res.status, 502)
+    assert.equal(res.json.error, "GetFlashed refused this server's key.")
+    assert.equal((await notes.post(summaryBody())).status, 502, 'and the slot is freed')
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: a reply over 1 MB is cut off and gets 502', async () => {
+  const gf = await startFakeGetFlashed((req, res, body) => {
+    const small = JSON.parse(body).title === 'small'
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ text: 'a'.repeat(small ? 1_000_000 : 1_100_000) }))
+  })
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const big = await notes.post(summaryBody())
+    assert.equal(big.status, 502)
+    assert.ok(big.text.length < 1000, 'the big reply is not passed on')
+    const ok = await notes.post(summaryBody({ title: 'small' }))
+    assert.equal(ok.status, 200, 'a reply just under the cap passes, and the slot was freed')
+    assert.equal(ok.json.text.length, 1_000_000)
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+/** Sends one hand-made request on a raw socket; resolves with the status line's code, or null if none came. */
+function rawRequest(base, head, parts, { end = false, wait = 300 } = {}) {
+  return new Promise((resolve) => {
+    const socket = net.connect(Number(new URL(base).port), '127.0.0.1')
+    let got = ''
+    socket.on('data', (d) => (got += d))
+    socket.on('error', () => {})
+    socket.on('close', () => resolve(Number(/^HTTP\/1\.1 (\d+)/.exec(got)?.[1]) || null))
+    socket.write(head + '\r\n')
+    for (const part of parts) socket.write(part)
+    setTimeout(() => (end ? socket.end() : socket.destroy()), wait)
+  })
+}
+
+test('a picture whose upload is cut off, or whose length is wrong, is not stored', async () => {
+  const notes = await startNotes()
+  try {
+    const whole = crypto.randomBytes(1000)
+    const id = crypto.createHash('sha256').update(whole).digest('hex').slice(0, 40)
+    const head = (length) =>
+      `PUT /api/asset/${id} HTTP/1.1\r\nHost: x\r\nContent-Type: image/png\r\nContent-Length: ${length}\r\nAuthorization: Bearer ${notes.token}\r\n`
+    const stored = async () => (await fetch(`${notes.base}/api/asset/${id}`, { headers: { Authorization: `Bearer ${notes.token}` } })).status
+
+    // 1. The connection drops halfway through.
+    await rawRequest(notes.base, head(1000), [whole.subarray(0, 500)])
+    assert.equal(await stored(), 404, 'cut-off upload')
+    // 2. It says 1000 bytes, sends 500 and closes its side.
+    await rawRequest(notes.base, head(1000), [whole.subarray(0, 500)], { end: true })
+    assert.equal(await stored(), 404, 'length longer than what was sent')
+    // 3. It says 500 bytes but sends the whole picture: the 500 read do not match the name.
+    await rawRequest(notes.base, head(500), [whole], { end: true })
+    assert.equal(await stored(), 404, 'length shorter than what was sent')
+
+    // The same picture sent properly is stored, so the 404s above were not a broken route.
+    const put = await fetch(`${notes.base}/api/asset/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${notes.token}` },
+      body: whole,
+    })
+    assert.equal(put.status, 201)
+    assert.equal(await stored(), 200)
   } finally {
     await notes.stop()
   }

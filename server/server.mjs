@@ -16,6 +16,7 @@
  *   TIDAL_SYNC_KEY  the key Tidal was given; with TIDAL_URL, notebooks stay in step with Tidal's subjects
  *   FLASHCARDS_URL  GetFlashed's address, e.g. http://127.0.0.1:3000 (optional); with TIDAL_SYNC_KEY, notes can be summarised
  *   FLASHCARDS_TIMEOUT_MS  how long to wait for a summary (default: 100000, a little over GetFlashed's own 90 seconds)
+ *   FLASHCARDS_UPLOAD_TIMEOUT_MS  how long the browser has to send its summary request (default: 60000)
  */
 import http from 'node:http'
 import https from 'node:https'
@@ -35,6 +36,7 @@ const TIDAL_URL = (process.env.TIDAL_URL ?? '').replace(/\/+$/, '')
 const TIDAL_SYNC_KEY = process.env.TIDAL_SYNC_KEY ?? ''
 const FLASHCARDS_URL = (process.env.FLASHCARDS_URL ?? '').replace(/\/+$/, '')
 const SUMMARY_TIMEOUT = Number(process.env.FLASHCARDS_TIMEOUT_MS) || 100_000
+const SUMMARY_UPLOAD_TIMEOUT = Number(process.env.FLASHCARDS_UPLOAD_TIMEOUT_MS) || 60_000
 
 if (PASSWORD.length < 8) {
   console.error('Set NOTES_PASSWORD to a password of at least 8 characters before starting the server.')
@@ -50,6 +52,8 @@ const MAX_REPLY_CHARS = 8_000_000
 const MAX_REPLY_ROWS = 500
 // A summary request carries the note's text and up to 20 page pictures as base64.
 const MAX_SUMMARY = 10 * 1024 * 1024
+// A summary is a few pages of text; anything bigger from GetFlashed is not one.
+const MAX_SUMMARY_REPLY = 1024 * 1024
 const LOGIN_WINDOW = 15 * 60 * 1000
 // After this many wrong tries from one address, sign-in is timed out for a while,
 // and the wait doubles with each further try (1, 2, 4… minutes) up to LOCK_CAP.
@@ -505,13 +509,22 @@ let summaryBusy = false
  */
 function postBytes(url, body, signal) {
   return new Promise((resolve, reject) => {
-    const client = url.startsWith('https:') ? https : http
+    const client = new URL(url).protocol === 'https:' ? https : http
     const call = client.request(
       url,
       { method: 'POST', headers: { Authorization: `Bearer ${TIDAL_SYNC_KEY}`, 'Content-Type': 'application/json', 'Content-Length': body.length }, signal },
       (reply) => {
         const parts = []
-        reply.on('data', (part) => parts.push(part))
+        let size = 0
+        reply.on('data', (part) => {
+          size += part.length
+          if (size > MAX_SUMMARY_REPLY) {
+            reject(Object.assign(new Error('Reply too large'), { tooLarge: true }))
+            call.destroy()
+            return
+          }
+          parts.push(part)
+        })
         reply.on('end', () => resolve({ status: reply.statusCode, text: Buffer.concat(parts).toString('utf8') }))
         reply.on('error', reject)
       },
@@ -534,6 +547,9 @@ async function summary(req, res) {
   const controller = new AbortController()
   let timedOut = false
   let timer
+  // A browser that stalls partway through its upload must not hold the only slot. Destroying the
+  // request with an error makes readBytes fail, and the finally below frees the slot.
+  const uploadTimer = setTimeout(() => req.destroy(Object.assign(new Error('Upload too slow'), { status: 408 })), SUMMARY_UPLOAD_TIMEOUT)
   // If the browser goes away before the answer is sent, stop waiting on GetFlashed too.
   res.on('close', () => {
     if (!res.writableFinished) controller.abort()
@@ -542,7 +558,13 @@ async function summary(req, res) {
     if (!/^application\/json\s*(;|$)/i.test(String(req.headers['content-type'] ?? ''))) {
       return send(res, 415, { error: 'Send the summary request as JSON.' })
     }
+    // A stated length over the limit gets a proper answer. A body sent in chunks has no length to
+    // check, so it is cut off by readBytes at the limit and the browser sees a dropped connection.
+    if (Number(req.headers['content-length']) > MAX_SUMMARY) {
+      return send(res, 413, { error: 'That note is too big to summarise.' })
+    }
     const body = await readBytes(req, MAX_SUMMARY)
+    clearTimeout(uploadTimer)
     // The clock starts once the upload is in, so a slow connection doesn't eat into GetFlashed's time.
     timer = setTimeout(() => {
       timedOut = true
@@ -551,11 +573,15 @@ async function summary(req, res) {
     let reply
     try {
       reply = await postBytes(`${FLASHCARDS_URL}/internal/ai/summary`, body, controller.signal)
-    } catch {
+    } catch (err) {
       if (res.destroyed) return
+      if (err?.tooLarge) return send(res, 502, { error: 'GetFlashed sent a reply this server could not read.' })
       if (timedOut) return send(res, 504, { error: 'GetFlashed took too long to make the summary. Try again, or with fewer pages.' })
       return send(res, 502, { error: "GetFlashed can't be reached right now." })
     }
+    // GetFlashed answers 401 only when the key this server sends is wrong. Passed on as 401, the
+    // app would read it as the browser being signed out, so it goes as a bad gateway instead.
+    if (reply.status === 401) return send(res, 502, { error: "GetFlashed refused this server's key." })
     try {
       JSON.parse(reply.text)
     } catch {
@@ -563,6 +589,7 @@ async function summary(req, res) {
     }
     return send(res, reply.status, reply.text)
   } finally {
+    clearTimeout(uploadTimer)
     clearTimeout(timer)
     summaryBusy = false
   }
@@ -894,6 +921,8 @@ async function handle(req, res) {
 
 const server = http.createServer((req, res) => {
   handle(req, res).catch((err) => {
+    // The browser left partway through sending a request: nobody to answer, nothing to report.
+    if (err?.code === 'ECONNRESET' && err.message === 'aborted') return res.destroy()
     const status = Number.isInteger(err?.status) ? err.status : 500
     if (status === 500) console.error(err)
     if (res.headersSent) res.destroy()
