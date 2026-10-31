@@ -3,8 +3,9 @@ import { ExternalLink, Pause, Play, Repeat, Square, Timer } from 'lucide-react'
 import { serverFetch } from '../lib/sync'
 import type { Notebook } from '../lib/types'
 import { cx, useLatest } from '../lib/util'
+import { StudyPrompt, isTemplates, useStudyPrompt } from './StudyPrompt'
 
-interface TidalSubject {
+export interface TidalSubject {
   id: string
   name: string
   color: string
@@ -22,7 +23,7 @@ interface TidalSession {
   detail: string | null
 }
 
-interface TidalState {
+export interface TidalState {
   timer: {
     active: boolean
     paused: boolean
@@ -34,6 +35,8 @@ interface TidalState {
     subject: TidalSubject | null
   }
   goalSecs: number
+  /** The "Studying?" card's settings. Missing when Tidal is older than this app. */
+  prompt?: { enabled: boolean; afterMins: number; snoozedUntil: number }
   subjects: TidalSubject[]
   sessions: TidalSession[]
   url: string | null
@@ -60,8 +63,10 @@ function short(secs: number): string {
  * Tidal's study timer, for the notebook that is open. Each notebook is a subject in Tidal,
  * so "Start Tidal" times that subject; the panel shows today's total and recent sessions.
  * Hidden when Notes has no Tidal set up, or when there is nothing to time from this note.
+ * Also asks "Studying?" (StudyPrompt) after steady work with the timer off, which can show
+ * even when there is no pill; `trashed` says the open note is in the Trash.
  */
-export function TidalPill({ notebook, detail }: { notebook?: Notebook; detail?: string }) {
+export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; detail?: string; trashed?: boolean }) {
   const [data, setData] = useState<TidalState | null>(null)
   const [syncedAt, setSyncedAt] = useState(0)
   const [, setTick] = useState(0)
@@ -148,7 +153,8 @@ export function TidalPill({ notebook, detail }: { notebook?: Notebook; detail?: 
     }
   }, [open])
 
-  const act = async (action: string, extra: Record<string, unknown> = {}) => {
+  // True when Tidal took it. A quiet call leaves failures unreported.
+  const act = async (action: string, extra: Record<string, unknown> = {}, quiet = false): Promise<boolean> => {
     setBusy(true)
     setError('')
     try {
@@ -157,12 +163,14 @@ export function TidalPill({ notebook, detail }: { notebook?: Notebook; detail?: 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, ...extra }),
       })
-      if (!res) return
+      if (!res) return false
       const body = await res.json().catch(() => ({}))
       if (res.ok) apply(body)
-      else setError(body.error ?? 'Tidal didn’t answer.')
+      else if (!quiet) setError(body.error ?? 'Tidal didn’t answer.')
+      return res.ok
     } catch {
-      setError('Tidal can’t be reached right now.')
+      if (!quiet) setError('Tidal can’t be reached right now.')
+      return false
     } finally {
       setBusy(false)
     }
@@ -174,10 +182,28 @@ export function TidalPill({ notebook, detail }: { notebook?: Notebook; detail?: 
     return () => window.clearTimeout(id)
   }, [error])
 
+  const { view: promptView, forget, notNow } = useStudyPrompt(data, notebook, Boolean(trashed) || isTemplates(notebook))
+  const askStart = async (subject: TidalSubject) => {
+    const mine = subject.itemId === notebook?.id
+    await act('start', { notebookId: subject.itemId, detail: (mine && detail?.trim()) || undefined })
+    forget()
+  }
+  const askResume = async () => {
+    await act('resume')
+    forget()
+  }
+  const askNotNow = () => {
+    notNow()
+    void act('snooze', {}, true)
+  }
+  const promptCard = promptView && (
+    <StudyPrompt view={promptView} busy={busy} error={error} onStart={askStart} onResume={askResume} onNotNow={askNotNow} />
+  )
+
   if (!data) return null
   const { timer } = data
   const here = notebook ? data.subjects.find((s) => s.itemId === notebook.id) : undefined
-  if (!timer.active && !here) return null
+  if (!timer.active && !here) return promptCard ? <div className="tidal">{promptCard}</div> : null
 
   const elapsed = timer.elapsedMs + (running ? Date.now() - syncedAt : 0)
   const today =
@@ -191,6 +217,7 @@ export function TidalPill({ notebook, detail }: { notebook?: Notebook; detail?: 
 
   return (
     <div className="tidal" ref={root}>
+      {promptCard}
       {open && (
         <div className="tidal-panel" role="dialog" aria-label="Today in Tidal">
           <div className="tidal-today">
@@ -269,7 +296,7 @@ export function TidalPill({ notebook, detail }: { notebook?: Notebook; detail?: 
           </>
         )}
       </div>
-      {error && (
+      {error && !promptCard && (
         <div className="tidal-error" role="alert">
           {error}
         </div>

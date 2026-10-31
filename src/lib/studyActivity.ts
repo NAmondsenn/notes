@@ -1,9 +1,11 @@
 /*
  * Notices steady work, for the "Studying? Start the Tidal timer" card. Each typed key,
  * click, scroll or touch marks the 30-second window it falls in. Steady work is at least
- * `afterMins * 2` different windows inside the last `afterMins + 1` minutes, so one brush
- * of the mouse never counts. GetFlashed keeps its own copy (public/study-activity.js),
- * because the two apps share no code: keep them the same.
+ * `afterMins * 2` different windows inside the last `afterMins + 1` minutes. At the default
+ * 2 minutes that is 4 windows, so a brief burst never counts; the 1-minute setting needs only
+ * 2 windows, so a burst that crosses a window edge can trigger it. GetFlashed keeps its own
+ * copy (public/study-activity.js), because the two apps share no code: keep them the same
+ * (bench/e2e/drift.spec.ts checks this).
  */
 const WINDOW_MS = 30_000
 const MINUTE_MS = 60_000

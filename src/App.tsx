@@ -455,6 +455,7 @@ export default function App() {
       <TidalPill
         notebook={current && current.trashedAt == null ? currentNotebook : undefined}
         detail={current?.title.trim() || undefined}
+        trashed={current != null && current.trashedAt != null}
       />
       <Dialog request={dialog} onClose={() => setDialog(null)} />
       {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
