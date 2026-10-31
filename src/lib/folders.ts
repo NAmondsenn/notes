@@ -1,4 +1,4 @@
-import type { Notebook } from './types'
+import type { NoteMeta, Notebook } from './types'
 
 /*
  * Notebooks are folders: one with no parentId is top level (a subject in Tidal), the rest
@@ -110,4 +110,19 @@ export function canMoveFolder(notebooks: Notebook[], id: string, parentId: strin
   if (!folder || !folder.parentId) return false
   if (!parentId || !notebooks.some((nb) => nb.id === parentId)) return false
   return !subtreeIds(notebooks, id).includes(parentId)
+}
+
+/** What the delete confirmation says: deleting a folder takes its subfolders and all their notes with it. */
+export function folderDeleteBody(notebooks: Notebook[], notes: NoteMeta[], id: string): string {
+  const ids = new Set(subtreeIds(notebooks, id))
+  const subfolders = Math.max(0, ids.size - 1)
+  const count = notes.filter((n) => ids.has(n.notebookId) && n.trashedAt == null).length
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+  if (!count && !subfolders) return 'This folder is empty.'
+  const parts: string[] = []
+  if (count) {
+    parts.push(`Its ${plural(count, 'note', 'notes')}${subfolders ? ', including those in its subfolders,' : ''} will move to the Trash, where you can restore them.`)
+  }
+  if (subfolders) parts.push(`Its ${plural(subfolders, 'subfolder', 'subfolders')} will be deleted too.`)
+  return parts.join(' ')
 }

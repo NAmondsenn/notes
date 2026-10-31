@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'vitest'
-import { canMoveFolder, folderPath, folderTree, subtreeIds, topFolderOf } from './folders'
+import { canMoveFolder, folderDeleteBody, folderPath, folderTree, subtreeIds, topFolderOf } from './folders'
 import type { FolderNode } from './folders'
 import { templatesNotebook } from './templates'
-import type { Notebook } from './types'
+import type { NoteMeta, Notebook } from './types'
 
 function nb(id: string, parentId: string | null | undefined, createdAt: number): Notebook {
   const book: Notebook = { id, name: id, color: '#000000', createdAt, updatedAt: createdAt }
@@ -159,5 +159,31 @@ describe('Templates notebook', () => {
     const top = { ...nb('t-top', null, 2), name: 'templates' }
     expect(templatesNotebook([nb('maths', null, 0), sub])).toBeUndefined()
     expect(templatesNotebook([nb('maths', null, 0), sub, top])?.id).toBe('t-top')
+  })
+})
+
+describe('folderDeleteBody', () => {
+  const n = (id: string, notebookId: string, trashedAt: number | null = null): NoteMeta => ({
+    id, notebookId, title: id, text: '', createdAt: 1, updatedAt: 1, trashedAt,
+  })
+
+  test('counts every live note in the subtree, not just the folder itself', () => {
+    const notes = [n('a', 'algebra'), n('b', 'linear'), n('c', 'linear'), n('gone', 'linear', 5), n('other', 'art')]
+    // maths has no notes of its own.
+    expect(folderDeleteBody(BOOKS, notes, 'maths')).toBe(
+      'Its 3 notes, including those in its subfolders, will move to the Trash, where you can restore them. Its 3 subfolders will be deleted too.',
+    )
+  })
+
+  test('a folder with no notes and no subfolders is empty', () => {
+    expect(folderDeleteBody(BOOKS, [n('x', 'art', 5)], 'art')).toBe('This folder is empty.')
+  })
+
+  test('says so when only subfolders would go', () => {
+    expect(folderDeleteBody(BOOKS, [], 'algebra')).toBe('Its 1 subfolder will be deleted too.')
+  })
+
+  test('a folder without subfolders keeps the plain wording', () => {
+    expect(folderDeleteBody(BOOKS, [n('a', 'linear')], 'linear')).toBe('Its 1 note will move to the Trash, where you can restore them.')
   })
 })

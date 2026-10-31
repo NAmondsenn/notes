@@ -130,10 +130,30 @@ export const store = {
     localChange?.()
   },
 
-  async deleteNotebook(id: string) {
-    const tx = (await db()).transaction(['notebooks', 'outbox'], 'readwrite')
-    tx.objectStore('notebooks').delete(id)
-    tx.objectStore('outbox').put(pending('notebook', id, true))
+  /**
+   * Deletes folders and trashes their notes as one change: either all of it is
+   * stored or none, so closing the app or running out of space part way can't
+   * leave a live note whose folder is gone, or the reverse.
+   */
+  async deleteFolders(trashed: NoteMeta[], folderIds: string[]) {
+    const tx = (await db()).transaction(['notebooks', 'notes', 'outbox'], 'readwrite')
+    const writes: Promise<unknown>[] = []
+    try {
+      for (const note of trashed) {
+        writes.push(tx.objectStore('notes').put(note))
+        writes.push(tx.objectStore('outbox').put(pending('note', note.id)))
+      }
+      for (const id of folderIds) {
+        writes.push(tx.objectStore('notebooks').delete(id))
+        writes.push(tx.objectStore('outbox').put(pending('notebook', id, true)))
+      }
+    } catch (err) {
+      tx.abort()
+      // Writes already queued fail with the abort; that is expected here.
+      for (const w of writes) w.catch(() => {})
+      await tx.done.catch(() => {})
+      throw err
+    }
     await tx.done
     localChange?.()
   },

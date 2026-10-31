@@ -45,13 +45,13 @@ afterEach(async () => {
 })
 
 /** Stores what the test starts with, then opens the library the way the app does. */
-async function open(books: Notebook[], notes: NoteMeta[] = []) {
+async function open(books: Notebook[], notes: NoteMeta[] = [], onError: (message: string) => void = () => {}) {
   const { store } = mods.db
   for (const b of books) await store.putNotebook(b)
   for (const n of notes) await store.putNoteWithDoc(n, { id: n.id, content: '' })
   const seen: { lib: Library | null } = { lib: null }
   function Probe() {
-    seen.lib = mods.library.useLibrary(() => {})
+    seen.lib = mods.library.useLibrary(onError)
     return null
   }
   root = createRoot(document.createElement('div'))
@@ -134,6 +134,41 @@ describe('folders in the library', () => {
     for (const id of ['maths', 'algebra', 'linear']) {
       expect(sent.find((s) => s.kind === 'notebook' && s.id === id)?.deleted).toBe(true)
     }
+  })
+
+  test('a failed delete changes nothing, in storage or on screen, and shows the save error', async () => {
+    const errors: string[] = []
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const books = [book('maths'), book('algebra', 'maths')]
+    const lib = await open(books, [note('n1', 'maths'), note('n2', 'algebra')], (m) => errors.push(m))
+    const notesBefore = JSON.stringify(lib().notes)
+    const stored = async () => JSON.stringify(await mods.db.store.loadAll())
+    const storedBefore = await stored()
+    vi.spyOn(mods.db.store, 'deleteFolders').mockRejectedValueOnce(new Error('quota'))
+    await run(() => lib().deleteNotebook('maths'))
+    await act(async () => new Promise((r) => setTimeout(r, 10)))
+    expect(errors).toEqual(['Could not save. Your device may be out of storage.'])
+    expect(lib().notebooks.map((n) => n.id).sort()).toEqual(['algebra', 'maths'])
+    expect(JSON.stringify(lib().notes)).toBe(notesBefore)
+    expect(await stored()).toBe(storedBefore)
+    log.mockRestore()
+  })
+
+  test('the store writes notes, folders and outbox together or not at all', async () => {
+    const { store } = mods.db
+    await store.putNotebook(book('maths'))
+    await store.putNotebook(book('algebra', 'maths'))
+    await store.putNoteWithDoc(note('n1', 'algebra'), { id: 'n1', content: '' })
+    const before = JSON.stringify([await store.loadAll(), (await store.readOutbox(1_000_000)).pieces])
+    // The second note cannot be stored, after the first and the folder deletes were queued.
+    const bad = { ...note('n2', 'algebra', { trashedAt: T + 1 }), oops: () => {} } as unknown as NoteMeta
+    await expect(store.deleteFolders([note('n1', 'algebra', { trashedAt: T + 1 }), bad], ['maths', 'algebra'])).rejects.toThrow()
+    expect(JSON.stringify([await store.loadAll(), (await store.readOutbox(1_000_000)).pieces])).toBe(before)
+    // And when it works, all of it lands.
+    await store.deleteFolders([note('n1', 'algebra', { trashedAt: T + 1 })], ['maths', 'algebra'])
+    const after = await store.loadAll()
+    expect(after.notebooks).toEqual([])
+    expect(after.notes[0].trashedAt).toBe(T + 1)
   })
 
   test('deleting a subfolder leaves its parent and siblings', async () => {

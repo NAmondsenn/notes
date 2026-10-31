@@ -130,9 +130,10 @@ export function useLibrary(onError: (message: string) => void): Library {
       ref.current = { ...ref.current, ...patch }
       setState(ref.current)
     }
-    const guard = (p: Promise<unknown>) => {
+    const guard = (p: Promise<unknown>, undo?: () => void) => {
       p.catch((err) => {
         console.error(err)
+        undo?.()
         errorRef.current('Could not save. Your device may be out of storage.')
       })
     }
@@ -184,8 +185,21 @@ export function useLibrary(onError: (message: string) => void): Library {
           moved.push(next)
           return next
         })
+        const removed = ref.current.notebooks.filter((n) => gone.has(n.id))
+        const before = new Map(ref.current.notes.map((n) => [n.id, n]))
         commit({ notes, notebooks: ref.current.notebooks.filter((n) => !gone.has(n.id)) })
-        guard(Promise.all([...moved.map((n) => store.putNote(n)), ...[...gone].map((g) => store.deleteNotebook(g))]))
+        // Stored in one go; if that fails nothing was stored, so bring everything back on screen.
+        guard(store.deleteFolders(moved, [...gone]), () => {
+          const sent = new Set(moved.map((n) => n.id))
+          commit({
+            notebooks: [...ref.current.notebooks, ...removed].sort((a, b) => a.createdAt - b.createdAt),
+            // Only notes still as this call left them; one edited since keeps its newer state.
+            notes: ref.current.notes.map((n) => {
+              const was = before.get(n.id)
+              return was && sent.has(n.id) && n.trashedAt === now && n.updatedAt === now ? was : n
+            }),
+          })
+        })
       },
 
       createNote(notebookId: string, init: NewNote = {}) {

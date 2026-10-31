@@ -10,6 +10,7 @@ import { applyAccent, DEFAULT_ACCENT } from './lib/accent'
 import { readBackup, store } from './lib/db'
 import { useLibrary, type NewNote } from './lib/library'
 import { onRemoteUpdate, passGate, signIn, signOut, startSync, syncNow, useSyncState } from './lib/sync'
+import { folderDeleteBody } from './lib/folders'
 import { TEMPLATES, TEMPLATES_NOTEBOOK, fromTemplate, templatesNotebook } from './lib/templates'
 import type { NoteMeta, Notebook, SortMode, ThemeMode } from './lib/types'
 import { cx, isNarrow, pickFiles, saveFile, useEvent, useLatest, useLocalState, useNarrow } from './lib/util'
@@ -237,15 +238,11 @@ export default function App() {
   })
 
   const deleteNotebook = useEvent((nb: Notebook) => {
-    const count = lib.notes.filter((n) => n.notebookId === nb.id && n.trashedAt == null).length
     setDialog({
       kind: 'confirm',
       title: `Delete “${nb.name}”?`,
-      body:
-        count === 0
-          ? 'This notebook is empty.'
-          : `Its ${count} ${count === 1 ? 'note' : 'notes'} will move to the Trash, where you can restore them.`,
-      confirm: 'Delete notebook',
+      body: folderDeleteBody(lib.notebooks, lib.notes, nb.id),
+      confirm: 'Delete folder',
       danger: true,
       onConfirm: () => lib.deleteNotebook(nb.id),
     })
