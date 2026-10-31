@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
@@ -12,6 +13,8 @@ export default defineConfig(({ mode }) => {
     server: {
       proxy: syncServer ? { '/api': syncServer } : undefined,
     },
+    // The server tests run on node:test (npm run test:server), not vitest.
+    test: { exclude: ['node_modules/**', 'dist/**', 'server/**'] },
     build: {
       // The editor is one large bundle by nature; it is cached for offline use after the first visit.
       chunkSizeWarningLimit: 900,

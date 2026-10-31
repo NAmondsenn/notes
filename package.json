@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "start": "node server/server.mjs",
     "test": "vitest run",
+    "test:server": "node --test server/server.test.mjs",
     "bundle": "npm run build && COPYFILE_DISABLE=1 tar --no-xattrs -czf notes-server.tgz dist server deploy",
     "stable": "vite preview --outDir stable --port 4321 --strictPort",
     "predev": "node scripts/copy-pdfjs.mjs",

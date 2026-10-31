@@ -323,10 +323,12 @@ async function sync(body) {
 
 /*
  * Tidal holds one list of subjects shared by Tidal, Notes and GetFlashed; here a
- * subject is a notebook. Each round sends Tidal the notebooks (and the ones deleted)
- * and makes the changes it asks for, written as ordinary records so every device
- * picks them up on its next sync. Removing a notebook moves its notes to the Trash,
- * as deleting it in the app does. The Templates notebook is never a subject.
+ * subject is a top-level notebook (a folder with no parentId). Each round sends Tidal
+ * the notebooks (and the ones deleted) and makes the changes it asks for, written as
+ * ordinary records so every device picks them up on its next sync. Subfolders are
+ * sent with topLevel: false, so Tidal never makes one a subject. Removing a subject
+ * removes its subfolders too and moves the notes in all of them to the Trash, as
+ * deleting it in the app does. The top-level Templates notebook is never a subject.
  */
 const TIDAL_WRITER = 'tidal'
 const TIDAL_EVERY = 15_000
@@ -352,10 +354,41 @@ async function tidalSnapshot() {
       continue
     }
     const nb = await readData('notebook', entry.id)
-    if (!nb || typeof nb.name !== 'string' || nb.name.trim().toLowerCase() === 'templates') continue
-    items.push({ id: entry.id, name: nb.name, color: nb.color ?? null, updatedAt: Number(nb.updatedAt) || entry.updatedAt, seq: entry.seq })
+    if (!nb || typeof nb.name !== 'string') continue
+    const topLevel = !nb.parentId
+    if (topLevel && nb.name.trim().toLowerCase() === 'templates') continue
+    items.push({
+      id: entry.id,
+      name: nb.name,
+      color: nb.color ?? null,
+      topLevel,
+      updatedAt: Number(nb.updatedAt) || entry.updatedAt,
+      seq: entry.seq,
+    })
   }
   return { items, deleted }
+}
+
+/** A notebook and every subfolder below it, by the parentId in the records. A repeat ends the walk. */
+async function tidalSubtree(rootId) {
+  const kids = new Map()
+  for (const e of index.values()) {
+    if (e.kind !== 'notebook' || e.deleted) continue
+    const parent = (await readData('notebook', e.id))?.parentId
+    if (typeof parent !== 'string' || !parent) continue
+    if (!kids.has(parent)) kids.set(parent, [])
+    kids.get(parent).push(e.id)
+  }
+  const found = new Set([rootId])
+  const queue = [rootId]
+  while (queue.length) {
+    for (const id of kids.get(queue.shift()) ?? []) {
+      if (found.has(id)) continue
+      found.add(id)
+      queue.push(id)
+    }
+  }
+  return found
 }
 
 async function tidalApply(actions, snapshot) {
@@ -388,11 +421,12 @@ async function tidalApply(actions, snapshot) {
     if (!valid(a)) continue
     const entry = index.get(keyOf('notebook', a.id))
     if (!entry || entry.deleted) continue
-    await put('notebook', a.id, null, now, true)
+    const gone = await tidalSubtree(a.id)
+    for (const id of gone) await put('notebook', id, null, now, true)
     for (const e of [...index.values()]) {
       if (e.kind !== 'note' || e.deleted) continue
       const note = await readData('note', e.id)
-      if (!note?.meta || note.meta.notebookId !== a.id || note.meta.trashedAt != null) continue
+      if (!note?.meta || !gone.has(note.meta.notebookId) || note.meta.trashedAt != null) continue
       await put('note', e.id, { ...note, meta: { ...note.meta, trashedAt: now, updatedAt: now } }, now)
     }
   }
