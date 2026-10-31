@@ -24,12 +24,14 @@ import {
   PinOff,
   Printer,
   RotateCcw,
+  Sparkles,
   Trash2,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
 import { Dropdown, MenuDivider, MenuItem, MenuLabel } from '../components/Popover'
+import { SummaryPanel, useSummaryRun } from '../components/SummaryPanel'
 import { Tags } from '../components/Tags'
 import { ASSET_PREFIX, assets } from '../lib/assets'
 import { store } from '../lib/db'
@@ -176,6 +178,19 @@ function NoteEditor({
   const [outlineSheet, setOutlineSheet] = useState(false)
   const outlineOpen = narrow ? outlineSheet : outlinePinned
   const setOutlineOpen = narrow ? setOutlineSheet : setOutlinePinned
+  // The summary panel works the same way, and only one of the two is open at a time.
+  const [summaryPinned, setSummaryPinned] = useLocalState('folio.summary', false)
+  const [summarySheet, setSummarySheet] = useState(false)
+  const summaryOpen = !trashed && (narrow ? summarySheet : summaryPinned)
+  const setSummaryOpen = narrow ? setSummarySheet : setSummaryPinned
+  const toggleOutline = useCallback(() => {
+    setSummaryOpen(false)
+    setOutlineOpen((open) => !open)
+  }, [setOutlineOpen, setSummaryOpen])
+  const toggleSummary = () => {
+    setOutlineOpen(false)
+    setSummaryOpen((open) => !open)
+  }
 
   const docRef = useRef<PMNode | null>(null)
   const dirtyRef = useRef(false)
@@ -363,6 +378,7 @@ function NoteEditor({
     setDrawing(true)
   }
   const [outline, setOutline] = useState<OutlineItem[]>(() => (editor ? readOutline(editor.state.doc) : []))
+  const summaryRun = useSummaryRun(note.id, editor, flush, lib)
   const [words, setWords] = useState(() => countWords(editor ? plainText(editor.state.doc) : note.text))
 
   useEffect(() => {
@@ -457,7 +473,7 @@ function NoteEditor({
         setDrawing((on) => !on)
       } else if (mod && e.altKey && !e.shiftKey && e.code === 'KeyO') {
         e.preventDefault()
-        setOutlineOpen((open) => !open)
+        toggleOutline()
       } else if (mod && !e.shiftKey && e.code === 'KeyF') {
         // Find in this note, rather than the browser's own find (which can't see into every part of the app).
         e.preventDefault()
@@ -478,7 +494,7 @@ function NoteEditor({
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [flush, trashed, drawingRef, setDraw, setOutlineOpen])
+  }, [flush, trashed, drawingRef, setDraw, toggleOutline])
 
   useEffect(() => {
     document.title = note.title.trim() || 'Untitled'
@@ -498,7 +514,7 @@ function NoteEditor({
     fit()
     window.addEventListener('resize', fit)
     return () => window.removeEventListener('resize', fit)
-  }, [note.title, outlineOpen])
+  }, [note.title, outlineOpen, summaryOpen])
 
   useEffect(() => {
     if (focusTitle) titleRef.current?.focus()
@@ -602,10 +618,22 @@ function NoteEditor({
           aria-label="Outline"
           aria-pressed={outlineOpen}
           title="Outline"
-          onClick={() => setOutlineOpen((o) => !o)}
+          onClick={toggleOutline}
         >
           <ListTree size={18} />
         </button>
+        {!trashed && (
+          <button
+            type="button"
+            className={cx('icon-btn', summaryOpen && 'is-active')}
+            aria-label="Summary"
+            aria-pressed={summaryOpen}
+            title="Summary"
+            onClick={toggleSummary}
+          >
+            <Sparkles size={18} />
+          </button>
+        )}
         <Dropdown
           align="end"
           button={({ ref, open, toggle }) => (
@@ -848,6 +876,8 @@ function NoteEditor({
             </aside>
           </>
         )}
+
+        {summaryOpen && <SummaryPanel note={note} editor={editor} run={summaryRun} onClose={() => setSummaryOpen(false)} />}
       </div>
 
       {math && editor && <MathEditor key={math.pos} editor={editor} target={math} onClose={() => setMath(null)} />}

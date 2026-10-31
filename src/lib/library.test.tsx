@@ -252,3 +252,98 @@ describe('folders in storage', () => {
     expect(stored.find((n) => n.id === 'maths')?.parentId).toBeUndefined()
   })
 })
+
+describe('note summaries', () => {
+  const summary = { text: 'Cells divide.', textHash: 'abcd1234', at: T + 500, read: 2, total: 3 }
+
+  test('setSummary keeps updatedAt', async () => {
+    const lib = await open([book('maths')], [note('n1', 'maths', { text: 'Body', updatedAt: T + 10 })])
+    await run(() => lib().setSummary('n1', summary))
+    expect(lib().notes[0].summary).toEqual(summary)
+    expect(lib().notes[0].updatedAt).toBe(T + 10)
+    const stored = (await mods.db.store.loadAll()).notes[0]
+    expect(stored.summary).toEqual(summary)
+    expect(stored.updatedAt).toBe(T + 10)
+  })
+
+  test('setSummary queues the note for sync', async () => {
+    const lib = await open([book('maths')], [note('n1', 'maths')])
+    // Everything seeded so far has been sent, so the outbox is empty before the summary is saved.
+    const sentAlready = await mods.db.store.readOutbox(1_000_000)
+    await mods.db.store.applyRemote(
+      [
+        { kind: 'notebook', id: 'maths', seq: 1 },
+        { kind: 'note', id: 'n1', seq: 2 },
+      ],
+      sentAlready.stamps,
+      [],
+    )
+    expect((await mods.db.store.readOutbox(1_000_000)).pieces).toHaveLength(0)
+    await run(() => lib().setSummary('n1', summary))
+    const { pieces } = await mods.db.store.readOutbox(1_000_000)
+    const sent = pieces.map((p) => JSON.parse(p) as { id: string; data: { meta: NoteMeta } })
+    expect(sent.find((s) => s.id === 'n1')?.data.meta.summary).toEqual(summary)
+  })
+
+  test('setSummary with nothing removes it cleanly', async () => {
+    const lib = await open([book('maths')], [note('n1', 'maths', { summary })])
+    await run(() => lib().setSummary('n1', null))
+    expect('summary' in lib().notes[0]).toBe(false)
+    expect('summary' in (await mods.db.store.loadAll()).notes[0]).toBe(false)
+  })
+
+  test('setSummary on a note that is gone does nothing', async () => {
+    const lib = await open([book('maths')], [])
+    await run(() => lib().setSummary('missing', summary))
+    expect(lib().notes).toEqual([])
+  })
+
+  test('editing the text, title or tags keeps the summary', async () => {
+    const lib = await open([book('maths')], [note('n1', 'maths', { summary })])
+    await run(() => lib().updateNote('n1', { title: 'Renamed', tags: ['bio'] }))
+    await run(() => lib().saveContent('n1', { type: 'doc', content: [] }, 'New text'))
+    expect(lib().notes[0].summary).toEqual(summary)
+    expect(lib().notes[0].text).toBe('New text')
+    expect((await mods.db.store.loadAll()).notes[0].summary).toEqual(summary)
+  })
+
+  test('Duplicate note does not carry the summary over', async () => {
+    const lib = await open([book('maths')], [note('n1', 'maths', { text: 'Body', summary })])
+    const copy = await run(() => lib().duplicateNote('n1'))
+    const made = lib().notes.find((n) => n.id === copy!.id)!
+    expect(made.text).toBe('Body')
+    expect('summary' in made).toBe(false)
+    expect(lib().notes.find((n) => n.id === 'n1')?.summary).toEqual(summary)
+  })
+
+  test('summary-only change makes no conflicted copy', async () => {
+    const { store } = mods.db
+    const content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Same words' }] }] }
+    const base = note('n1', 'maths', { text: 'Same words' })
+    await store.putNotebook(book('maths'))
+    await store.putNoteWithDoc(base, { id: 'n1', content })
+    // This device has a summary not yet sent; another device's version (no summary, a newer tag) arrives.
+    await store.putNote({ ...base, summary })
+    const remote = { ...base, tags: ['bio'], updatedAt: T + 99 }
+    const result = await store.applyRemote([], {}, [
+      { kind: 'note', id: 'n1', seq: 5, updatedAt: remote.updatedAt, deleted: false, data: { meta: remote, content } },
+    ])
+    expect(result.conflicts).toBe(0)
+    const stored = (await store.loadAll()).notes
+    expect(stored.map((n) => n.id)).toEqual(['n1'])
+    expect(stored.some((n) => n.title.includes('conflicted copy'))).toBe(false)
+  })
+
+  test('a real text difference still makes a conflicted copy', async () => {
+    const { store } = mods.db
+    const mine = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Mine' }] }] }
+    const theirs = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Theirs' }] }] }
+    const base = note('n1', 'maths', { text: 'Mine' })
+    await store.putNotebook(book('maths'))
+    await store.putNoteWithDoc({ ...base, summary }, { id: 'n1', content: mine })
+    const result = await store.applyRemote([], {}, [
+      { kind: 'note', id: 'n1', seq: 5, updatedAt: T + 99, deleted: false, data: { meta: { ...base, text: 'Theirs', updatedAt: T + 99 }, content: theirs } },
+    ])
+    expect(result.conflicts).toBe(1)
+  })
+})

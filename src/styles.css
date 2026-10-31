@@ -2309,6 +2309,65 @@ textarea {
   font-size: 13px;
 }
 
+/* ---------- Summary (shares the outline's column, and its sheet on phones) ---------- */
+
+.summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.summary-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 10px;
+}
+
+.summary-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink);
+  /* The reply is plain text: keep its line breaks, and break very long words. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.summary-meta {
+  margin: 0 10px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
+.summary-body .summary-meta {
+  margin: 0;
+}
+
+.summary-stale {
+  margin: 0;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--hover);
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink-2);
+}
+
+.summary-error {
+  margin: 0 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--danger);
+}
+
+.summary-go {
+  margin: 4px 10px 0;
+  align-self: flex-start;
+}
+
 /* ---------- Banner, empty state, dialogs, toasts ---------- */
 
 .banner {
@@ -2911,6 +2970,7 @@ kbd {
   .topbar,
   .toolbar,
   .outline,
+  .summary,
   .scrim,
   .banner,
   .popover,
