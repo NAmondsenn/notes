@@ -19,18 +19,19 @@ export interface PromptView {
 
 /**
  * What the card would offer right now, or null when it must not show: Tidal is not there or is
- * older than this app (no `prompt`), the question is off or snoozed, the timer is running or
+ * older than this app (no `prompt`), not answering right now, the question is off or snoozed, the timer is running or
  * paused for being idle (that one carries on by itself), or the note can't be timed.
  */
 export function promptView(
   data: TidalState | null,
+  reachable: boolean,
   notebook: Notebook | undefined,
   blocked: boolean,
   now: number,
   hiddenUntil: number,
 ): PromptView | null {
   const prompt = data?.prompt
-  if (!data || !prompt || !prompt.enabled || blocked || now < prompt.snoozedUntil || now < hiddenUntil) return null
+  if (!data || !reachable || !prompt || !prompt.enabled || blocked || now < prompt.snoozedUntil || now < hiddenUntil) return null
   const { timer } = data
   const subjects = data.subjects.filter((s) => s.itemId)
   const here = notebook ? subjects.find((s) => s.itemId === notebook.id) : undefined
@@ -51,22 +52,31 @@ export const isTemplates = (notebook?: Notebook) => notebook?.name.trim().toLowe
  * timer is off (see lib/studyActivity.ts). Once shown it stays until it is answered, the timer
  * starts elsewhere, or the note stops qualifying. It never takes focus.
  */
-export function useStudyPrompt(data: TidalState | null, notebook: Notebook | undefined, blocked: boolean) {
+export function useStudyPrompt(data: TidalState | null, reachable: boolean, notebook: Notebook | undefined, blocked: boolean) {
   const [activity] = useState(createStudyActivity)
   const [shown, setShown] = useState(false)
   const [hiddenUntil, setHiddenUntil] = useState(0)
-  const view = promptView(data, notebook, blocked, Date.now(), hiddenUntil)
-  const latest = useLatest({ data, evaluate: (now: number) => promptView(data, notebook, blocked, now, hiddenUntil) })
+  const view = promptView(data, reachable, notebook, blocked, Date.now(), hiddenUntil)
+  const running = Boolean(data?.timer.active && !data.timer.paused)
+  const latest = useLatest({ data, running, evaluate: (now: number) => promptView(data, reachable, notebook, blocked, now, hiddenUntil) })
 
   useEffect(() => {
+    // Work while the timer runs is already being timed, so it doesn't count towards asking.
     const onActivity = () => {
-      if (document.visibilityState === 'visible') activity.note(Date.now())
+      if (document.visibilityState === 'visible' && !latest.current.running) activity.note(Date.now())
     }
     for (const type of ACTIVITY) document.addEventListener(type, onActivity, { capture: true, passive: true })
     return () => {
       for (const type of ACTIVITY) document.removeEventListener(type, onActivity, { capture: true })
     }
-  }, [activity])
+  }, [activity, latest])
+
+  // When the timer stops or is paused, the count starts again from nothing.
+  const wasRunning = useRef(false)
+  useEffect(() => {
+    if (wasRunning.current && !running) activity.reset()
+    wasRunning.current = running
+  }, [activity, running])
 
   const check = useRef(() => {})
   check.current = () => {
@@ -81,7 +91,7 @@ export function useStudyPrompt(data: TidalState | null, notebook: Notebook | und
     const id = window.setInterval(() => check.current(), CHECK_MS)
     return () => window.clearInterval(id)
   }, [])
-  useEffect(() => check.current(), [data, notebook?.id, blocked, hiddenUntil])
+  useEffect(() => check.current(), [data, reachable, notebook?.id, blocked, hiddenUntil])
 
   return {
     view: shown ? view : null,

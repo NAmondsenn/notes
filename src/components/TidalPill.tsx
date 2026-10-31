@@ -68,6 +68,8 @@ function short(secs: number): string {
  */
 export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; detail?: string; trashed?: boolean }) {
   const [data, setData] = useState<TidalState | null>(null)
+  // Whether the last ask got an answer. The pill keeps showing old data through a hiccup; the card must not.
+  const [reachable, setReachable] = useState(false)
   const [syncedAt, setSyncedAt] = useState(0)
   const [, setTick] = useState(0)
   const [open, setOpen] = useState(false)
@@ -77,6 +79,7 @@ export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; 
 
   const apply = useCallback((next: TidalState) => {
     setData(next)
+    setReachable(true)
     setSyncedAt(Date.now())
   }, [])
 
@@ -85,9 +88,13 @@ export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; 
       const res = await serverFetch('/tidal')
       if (!res) return setData(null)
       if (res.ok) apply(await res.json())
-      else if (res.status === 401 || res.status === 404) setData(null)
+      else {
+        setReachable(false)
+        if (res.status === 401 || res.status === 404) setData(null)
+      }
     } catch {
       // Offline: keep showing what we had.
+      setReachable(false)
     }
   }, [apply])
 
@@ -182,7 +189,7 @@ export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; 
     return () => window.clearTimeout(id)
   }, [error])
 
-  const { view: promptView, forget, notNow } = useStudyPrompt(data, notebook, Boolean(trashed) || isTemplates(notebook))
+  const { view: promptView, forget, notNow } = useStudyPrompt(data, reachable, notebook, Boolean(trashed) || isTemplates(notebook))
   const askStart = async (subject: TidalSubject) => {
     const mine = subject.itemId === notebook?.id
     await act('start', { notebookId: subject.itemId, detail: (mine && detail?.trim()) || undefined })
