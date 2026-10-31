@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "start": "node server/server.mjs",
+    "test": "vitest run --passWithNoTests",
     "bundle": "npm run build && COPYFILE_DISABLE=1 tar --no-xattrs -czf notes-server.tgz dist server deploy",
     "stable": "vite preview --outDir stable --port 4321 --strictPort",
     "predev": "node scripts/copy-pdfjs.mjs",
@@ -57,6 +58,7 @@
     "@vitejs/plugin-react": "^6.1.2",
     "typescript": "^7.0.2",
     "vite": "^8.3.4",
-    "vite-plugin-pwa": "^2.0.0"
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.0.5"
   }
 }
