@@ -873,6 +873,8 @@ textarea {
 
 .tool:disabled {
   opacity: 0.35;
+  /* A click then lands on the toolbar, which keeps focus in the note; on the button itself it would not. */
+  pointer-events: none;
 }
 
 .tool.is-select {

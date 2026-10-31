@@ -46,6 +46,7 @@ import {
   HIGHLIGHT_COLORS,
   TEXT_COLORS,
   cleanFontSize,
+  currentFontSize,
   nextFontSize,
   selectedImage,
 } from './extensions'
@@ -357,8 +358,9 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
   const itemType = editor.isActive('taskItem') ? 'taskItem' : 'listItem'
   const inTable = editor.isActive('table')
   const plainStyle = style !== 'code'
-  // Mixed or unset sizes step from the default, as the keyboard shortcut does.
-  const stepFrom = size ?? DEFAULT_FONT_SIZE
+  // Steps from the text's real size, as the keyboard shortcut does. A mixed selection steps from its
+  // first run, which is what the size box shows.
+  const stepFrom = currentFontSize(editor)
   const smaller = nextFontSize(stepFrom, -1)
   const larger = nextFontSize(stepFrom, 1)
   const stepSize = (to: number | null) => {
@@ -366,7 +368,16 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
   }
 
   return (
-    <div className="toolbar" role="toolbar" aria-label="Formatting">
+    <div
+      className="toolbar"
+      role="toolbar"
+      aria-label="Formatting"
+      // A click on a disabled button, or the gap between buttons, would otherwise blur the note.
+      // Popovers render in a portal but their events bubble here, so their text fields are left alone.
+      onMouseDown={(e) => {
+        if (!(e.target as HTMLElement).closest('input, textarea, select')) e.preventDefault()
+      }}
+    >
       <div className="toolbar-inner">
         <Tool label={`Undo (${MOD}Z)`} disabled={!editor.can().undo()} onClick={() => editor.chain().focus().undo().run()}>
           <Undo2 size={ICON} />
