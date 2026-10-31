@@ -46,6 +46,7 @@ import {
   HIGHLIGHT_COLORS,
   TEXT_COLORS,
   cleanFontSize,
+  nextFontSize,
   selectedImage,
 } from './extensions'
 
@@ -356,6 +357,13 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
   const itemType = editor.isActive('taskItem') ? 'taskItem' : 'listItem'
   const inTable = editor.isActive('table')
   const plainStyle = style !== 'code'
+  // Mixed or unset sizes step from the default, as the keyboard shortcut does.
+  const stepFrom = size ?? DEFAULT_FONT_SIZE
+  const smaller = nextFontSize(stepFrom, -1)
+  const larger = nextFontSize(stepFrom, 1)
+  const stepSize = (to: number | null) => {
+    if (to != null) editor.chain().focus().setFontSize(`${to}pt`).run()
+  }
 
   return (
     <div className="toolbar" role="toolbar" aria-label="Formatting">
@@ -423,6 +431,9 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
           }
         </Dropdown>
 
+        <Tool label="Decrease font size" disabled={!plainStyle || smaller == null} onClick={() => stepSize(smaller)}>
+          <Minus size={ICON} />
+        </Tool>
         <Dropdown
           className="size-pop"
           button={({ ref, open, toggle }) => (
@@ -449,6 +460,9 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
             />
           )}
         </Dropdown>
+        <Tool label="Increase font size" disabled={!plainStyle || larger == null} onClick={() => stepSize(larger)}>
+          <Plus size={ICON} />
+        </Tool>
 
         <Sep />
 

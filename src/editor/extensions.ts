@@ -150,8 +150,7 @@ const Shortcuts = Extension.create({
     const resize = (step: 1 | -1) => () => {
       const now = /^([\d.]+)pt$/.exec((this.editor.getAttributes('textStyle').fontSize as string | null) ?? '')
       const current = now ? Number(now[1]) : DEFAULT_FONT_SIZE
-      const next =
-        step > 0 ? FONT_SIZES.find((size) => size > current) : [...FONT_SIZES].reverse().find((size) => size < current)
+      const next = nextFontSize(current, step)
       return next == null ? true : this.editor.commands.setFontSize(`${next}pt`)
     }
     // With a picture selected, the alignment shortcuts move the picture.
@@ -235,6 +234,13 @@ export const FONTS: FontOption[] = [
 /** The sizes offered in the menu; any other size, to one decimal place, can be typed in. */
 export const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72]
 export const DEFAULT_FONT_SIZE = 12
+
+/** The next size in the list in a direction, or null at either end. A size between two (13) steps to the nearer list size that way. */
+export function nextFontSize(current: number, step: 1 | -1): number | null {
+  const next =
+    step > 0 ? FONT_SIZES.find((size) => size > current) : [...FONT_SIZES].reverse().find((size) => size < current)
+  return next ?? null
+}
 
 /** Text colours: a row of greys, then eight hues in a strong, a deep and a pale shade. */
 export const TEXT_COLORS = [
