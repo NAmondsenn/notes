@@ -47,6 +47,7 @@ import {
   TEXT_COLORS,
   cleanFontSize,
   canStepFontSize,
+  parseFontPt,
   stepFontSize,
   selectedImage,
 } from './extensions'
@@ -340,8 +341,7 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
     fontSize?: string | null
   }
   const font = FONTS.find((f) => f.css === (textStyle.fontFamily ?? null)) ?? FONTS[0]
-  const sizeMatch = /^([\d.]+)pt$/.exec(textStyle.fontSize ?? '')
-  const size = sizeMatch ? Number(sizeMatch[1]) : null
+  const size = parseFontPt(textStyle.fontSize)
   const highlight = editor.isActive('highlight')
     ? ((editor.getAttributes('highlight').color as string | undefined) ?? HIGHLIGHT_COLORS[0].value)
     : null

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { Editor } from '@tiptap/core'
 import { Schema, type Node as PMNode } from '@tiptap/pm/model'
-import { DEFAULT_FONT_SIZE, currentFontSize, fontSteps, nextFontSize } from './extensions'
+import { DEFAULT_FONT_SIZE, currentFontSize, fontSteps, nextFontSize, parseFontPt } from './extensions'
 
 describe('nextFontSize', () => {
   test('12 steps to 14 and 11', () => {
@@ -126,5 +126,44 @@ describe('fontSteps', () => {
   test('only the selected part of a run steps', () => {
     const d = doc(p('abcdef'))
     expect(fontSteps(d, [{ $from: d.resolve(2), $to: d.resolve(4) }], 1).map((s) => [s.from, s.to])).toEqual([[2, 4]])
+  })
+})
+
+describe('parseFontPt', () => {
+  test('pt as given, px at 0.75 to one decimal place', () => {
+    expect(parseFontPt('14pt')).toBe(14)
+    expect(parseFontPt('13.5pt')).toBe(13.5)
+    expect(parseFontPt('48px')).toBe(36)
+    expect(parseFontPt('10px')).toBe(7.5)
+    expect(parseFontPt('11px')).toBe(8.3)
+  })
+
+  test('em, rem, percentages, keywords and junk are not understood', () => {
+    for (const value of ['2em', '1.5rem', '120%', 'large', 'smaller', '14', '', null, undefined, 12]) {
+      expect(parseFontPt(value), String(value)).toBeNull()
+    }
+  })
+})
+
+describe('fontSteps with pasted units', () => {
+  test('48px is 36pt, so plus goes to 48pt and minus to 32pt', () => {
+    const d = doc(p('x', size('48px')))
+    expect(stepped(d, 1)).toEqual(['x:48pt'])
+    expect(stepped(d, -1)).toEqual(['x:32pt'])
+  })
+
+  test('10px is 7.5pt: minus stays, plus goes to 8pt', () => {
+    const d = doc(p('x', size('10px')))
+    expect(stepped(d, -1)).toEqual([])
+    expect(stepped(d, 1)).toEqual(['x:8pt'])
+  })
+
+  test('a 2em run stays on both plus and minus, even in an H1, while others step', () => {
+    const d = doc(schema.nodes.heading.create({ level: 1 }, schema.text('H', [size('2em')])), p('b'))
+    expect(stepped(d, 1)).toEqual(['b:14pt'])
+    expect(stepped(d, -1)).toEqual(['b:11pt'])
+    const only = doc(p('x', size('2em')))
+    expect(stepped(only, 1)).toEqual([])
+    expect(stepped(only, -1)).toEqual([])
   })
 })

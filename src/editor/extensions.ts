@@ -237,10 +237,21 @@ export const DEFAULT_FONT_SIZE = 12
 /** Heading sizes in pt. Must match `.doc h1`, `h2` and `h3` in styles.css. */
 export const HEADING_FONT_SIZES: Record<number, number> = { 1: 20, 2: 16, 3: 13 }
 
+/**
+ * A font size value in pt: pt as given, px at 0.75 pt each (to one decimal place). Anything else
+ * pasted in, such as em, rem, % or a keyword, has no fixed size here and gives null.
+ */
+export function parseFontPt(value: unknown): number | null {
+  const m = typeof value === 'string' ? /^(\d+(?:\.\d+)?|\.\d+)(pt|px)$/.exec(value.trim().toLowerCase()) : null
+  if (!m) return null
+  const pt = m[2] === 'px' ? Math.round(Number(m[1]) * 0.75 * 10) / 10 : Number(m[1])
+  return pt > 0 ? pt : null
+}
+
 /** The size at the caret: an explicit size on the text, else its heading's own size, else the default. */
 export function currentFontSize(editor: Editor): number {
-  const now = /^([\d.]+)pt$/.exec((editor.getAttributes('textStyle').fontSize as string | null) ?? '')
-  if (now) return Number(now[1])
+  const now = parseFontPt(editor.getAttributes('textStyle').fontSize)
+  if (now != null) return now
   for (const [level, size] of Object.entries(HEADING_FONT_SIZES)) {
     if (editor.isActive('heading', { level: Number(level) })) return size
   }
@@ -264,7 +275,8 @@ export interface FontStep {
 /**
  * The runs of text in the ranges that can step, each from its own size as Word does: its own
  * size, else its heading's, else the default. So a step up never shrinks anything and a step down
- * never grows anything. A run already at the end of the list, and code, stay as they are.
+ * never grows anything. A run already at the end of the list, a size in a unit other than pt or
+ * px, and code, stay as they are.
  */
 export function fontSteps(doc: PMNode, ranges: readonly { $from: { pos: number }; $to: { pos: number } }[], step: 1 | -1): FontStep[] {
   const steps: FontStep[] = []
@@ -273,9 +285,12 @@ export function fontSteps(doc: PMNode, ranges: readonly { $from: { pos: number }
     doc.nodesBetween(start, end, (node, pos, parent) => {
       if (!node.isText || parent?.type.name === 'codeBlock' || node.marks.some((m) => m.type.name === 'code')) return
       const own = node.marks.find((m) => m.type.name === 'textStyle')
-      const set = /^([\d.]+)pt$/.exec((own?.attrs.fontSize as string | null) ?? '')
+      const value = own?.attrs.fontSize as string | null | undefined
+      const set = parseFontPt(value)
+      // A size that is set but not understood (2em) stays exactly as it is.
+      if (value && set == null) return
       const heading = parent?.type.name === 'heading' ? HEADING_FONT_SIZES[parent.attrs.level as number] : undefined
-      const next = nextFontSize(set ? Number(set[1]) : (heading ?? DEFAULT_FONT_SIZE), step)
+      const next = nextFontSize(set ?? heading ?? DEFAULT_FONT_SIZE, step)
       if (next == null) return
       steps.push({ from: Math.max(pos, start), to: Math.min(pos + node.nodeSize, end), attrs: { ...own?.attrs, fontSize: `${next}pt` } })
     })
