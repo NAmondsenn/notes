@@ -3194,6 +3194,7 @@ kbd {
   font-size: 13.5px;
 }
 .study-prompt-text { margin: 0 0 10px; line-height: 1.4; }
+.study-prompt-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 108px; margin-bottom: 8px; overflow-y: auto; }
 .study-prompt-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .study-prompt-btn {
   display: inline-flex;

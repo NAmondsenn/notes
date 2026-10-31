@@ -124,15 +124,19 @@ export function StudyPrompt({ view, busy, error, onStart, onResume, onNotNow }: 
   return (
     <div className="study-prompt" role="status">
       <p className="study-prompt-text">{text}</p>
-      <div className="study-prompt-actions">
-        {view.kind === 'pick' ? (
-          view.subjects.map((s) => (
+      {view.kind === 'pick' && (
+        // The subjects scroll in their own list; Not now stays below it, always in view.
+        <div className="study-prompt-list">
+          {view.subjects.map((s) => (
             <button key={s.id} type="button" className="study-prompt-btn is-subject" disabled={busy} onClick={() => onStart(s)}>
               <span className="tidal-dot" style={{ background: s.color }} />
               {s.name}
             </button>
-          ))
-        ) : (
+          ))}
+        </div>
+      )}
+      <div className="study-prompt-actions">
+        {view.kind !== 'pick' && (
           <button
             type="button"
             className="study-prompt-btn is-primary"
