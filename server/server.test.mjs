@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import http from 'node:http'
 import net from 'node:net'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -315,4 +316,423 @@ test('two devices: folder moves and subtree deletes cross in any order and no no
   assert.equal(records['notebook:td-f'], null)
   assert.equal(records['notebook:td-x3']?.parentId, 'td-g', 'the moved folder survives the stale delete')
   notesAlive(records, 'td-n3')
+})
+
+/* ---------- Summaries (POST /api/summary, forwarded to GetFlashed) ---------- */
+
+/** A stand-in for GetFlashed's /internal/ai/summary. `handler(req, res, body)` decides each reply. */
+async function startFakeGetFlashed(handler) {
+  const seen = []
+  const open = new Set()
+  const server = http.createServer(async (req, res) => {
+    const chunks = []
+    for await (const c of req) chunks.push(c)
+    const body = Buffer.concat(chunks)
+    const entry = { method: req.method, url: req.url, headers: req.headers, body, aborted: false }
+    seen.push(entry)
+    open.add(res)
+    res.on('close', () => {
+      open.delete(res)
+      if (!res.writableFinished) entry.aborted = true
+    })
+    handler(req, res, body, entry)
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    seen,
+    close: () => {
+      for (const res of open) res.destroy()
+      return new Promise((r) => server.close(r))
+    },
+  }
+}
+
+const answer = (status, body) => (req, res) => {
+  res.writeHead(status, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify(body))
+}
+
+/** A lone Notes server for the summary route. `env` can set or remove FLASHCARDS_URL and the rest. */
+async function startNotes(env = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-summary-test-'))
+  fs.mkdirSync(path.join(dir, 'dist'))
+  const port = await freePort()
+  const child = spawn(process.execPath, [NOTES_SERVER], {
+    env: {
+      ...process.env,
+      NOTES_PASSWORD: PASSWORD,
+      NOTES_DATA: path.join(dir, 'notes'),
+      NOTES_DIST: path.join(dir, 'dist'),
+      TIDAL_SYNC_KEY: SYNC_KEY,
+      PORT: String(port),
+      HOST: '127.0.0.1',
+      ...env,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  child.stdout.on('data', (d) => (output += d))
+  child.stderr.on('data', (d) => (output += d))
+  await until('Notes to start', () => output.includes('Notes is running'), 10_000)
+  const base = `http://127.0.0.1:${port}`
+  const token = (
+    await (await fetch(`${base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: PASSWORD }) })).json()
+  ).token
+
+  /** Posts with node:http so a big body is sent as one Buffer; returns { status, json } or { error }. */
+  function post(body, { signedIn = true, type = 'application/json' } = {}) {
+    return new Promise((resolve) => {
+      const req = http.request(
+        `${base}/api/summary`,
+        { method: 'POST', headers: { 'Content-Type': type, 'Content-Length': body.length, ...(signedIn ? { Authorization: `Bearer ${token}` } : {}) } },
+        async (res) => {
+          const chunks = []
+          for await (const c of res) chunks.push(c)
+          const text = Buffer.concat(chunks).toString()
+          let json = null
+          try {
+            json = JSON.parse(text)
+          } catch {}
+          resolve({ status: res.statusCode, json, text })
+        },
+      )
+      req.on('error', (error) => resolve({ error }))
+      req.end(body)
+    })
+  }
+
+  const rss = () => {
+    const status = fs.readFileSync(`/proc/${child.pid}/status`, 'utf8')
+    const kb = (name) => Number(new RegExp(`^${name}:\\s+(\\d+) kB`, 'm').exec(status)[1])
+    return { now: kb('VmRSS') * 1024, peak: kb('VmHWM') * 1024 }
+  }
+
+  return {
+    base,
+    token,
+    post,
+    rss,
+    pid: child.pid,
+    output: () => output,
+    async stop() {
+      await stopChild(child)
+      fs.rmSync(dir, { recursive: true, force: true })
+    },
+  }
+}
+
+const MB = 1024 * 1024
+const summaryBody = (extra = {}) => Buffer.from(JSON.stringify({ title: 'Cells', text: 'Mitochondria make ATP.', images: [], ...extra }))
+/** A body of about `size` bytes: `count` pictures of base64 text, which the server never decodes. */
+const bigSummaryBody = (size, count = 64) => {
+  const each = Math.floor((size - 1000) / count)
+  const images = Array.from({ length: count }, () => ({ mime: 'image/png', base64: 'A'.repeat(each) }))
+  return Buffer.from(JSON.stringify({ title: 'Long PDF', text: 'x', images }))
+}
+
+test('summary: signed out gets 401 and the upstream is never called', async () => {
+  const gf = await startFakeGetFlashed(answer(200, { text: 'x' }))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const res = await notes.post(summaryBody(), { signedIn: false })
+    assert.equal(res.status, 401)
+    assert.equal(gf.seen.length, 0)
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test("summary: not set up gets 404, with no FLASHCARDS_URL or with no TIDAL_SYNC_KEY", async () => {
+  for (const env of [{ FLASHCARDS_URL: '' }, { FLASHCARDS_URL: 'http://127.0.0.1:9', TIDAL_SYNC_KEY: '' }]) {
+    const notes = await startNotes(env)
+    try {
+      const res = await notes.post(summaryBody())
+      assert.equal(res.status, 404)
+      assert.equal(res.json.error, "Summaries aren't set up on this server.")
+      assert.equal((await notes.post(summaryBody(), { signedIn: false })).status, 401, 'signed-in check still comes first')
+    } finally {
+      await notes.stop()
+    }
+  }
+})
+
+test('summary: the same bytes go upstream with the key, and the status and JSON come back unchanged', async () => {
+  const gf = await startFakeGetFlashed((req, res, body) => {
+    const sent = JSON.parse(body)
+    if (sent.title === 'bad') return answer(400, { error: 'Nothing to summarise.' })(req, res)
+    if (sent.title === 'busy') return answer(429, { error: 'Another summary is in progress.' })(req, res)
+    if (sent.title === 'big') return answer(413, { error: 'Too big.' })(req, res)
+    answer(200, { text: 'A short summary.' })(req, res)
+  })
+  const notes = await startNotes({ FLASHCARDS_URL: `${gf.url}/` })
+  try {
+    const body = summaryBody({ images: [{ mime: 'image/png', base64: 'AAAA' }] })
+    const ok = await notes.post(body)
+    assert.deepEqual([ok.status, ok.json], [200, { text: 'A short summary.' }])
+    const call = gf.seen[0]
+    assert.equal(call.method, 'POST')
+    assert.equal(call.url, '/internal/ai/summary')
+    assert.equal(call.headers.authorization, `Bearer ${SYNC_KEY}`)
+    assert.match(call.headers['content-type'], /^application\/json/)
+    assert.ok(call.body.equals(body), 'the body is forwarded byte for byte')
+
+    for (const [title, status, error] of [['bad', 400, 'Nothing to summarise.'], ['busy', 429, 'Another summary is in progress.'], ['big', 413, 'Too big.']]) {
+      const res = await notes.post(summaryBody({ title }))
+      assert.deepEqual([res.status, res.json], [status, { error }])
+    }
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: a body that is not JSON is refused before it is read', async () => {
+  const gf = await startFakeGetFlashed(answer(200, { text: 'x' }))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const res = await notes.post(Buffer.from('plain text'), { type: 'text/plain' })
+    assert.equal(res.status, 415)
+    assert.equal(gf.seen.length, 0)
+    assert.equal((await notes.post(summaryBody())).status, 200, 'the slot is free again')
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: over 10 MB gets 413 and the slot is freed', async (t) => {
+  const gf = await startFakeGetFlashed(answer(200, { text: 'x' }))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const res = await notes.post(bigSummaryBody(10 * MB + 1024))
+    t.diagnostic(`over-limit upload: ${res.status ?? res.error?.code}`)
+    assert.ok(res.status === 413 || res.error, `refused (got ${res.status ?? res.error?.code})`)
+    assert.equal(gf.seen.length, 0, 'nothing reached GetFlashed')
+    const next = await notes.post(summaryBody())
+    assert.equal(next.status, 200, 'the next summary is not stuck on the one-at-a-time flag')
+    // Just under the limit still goes through.
+    assert.equal((await notes.post(bigSummaryBody(10 * MB - 4096))).status, 200)
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: a second request gets 429 while one is running, and the next works after', async () => {
+  const held = []
+  const gf = await startFakeGetFlashed((req, res) => held.push(res))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const first = notes.post(summaryBody())
+    await until('the first call upstream', () => gf.seen.length === 1, 5000)
+    const second = await notes.post(summaryBody())
+    assert.equal(second.status, 429)
+    assert.match(second.json.error, /already|in progress|one at a time/i)
+    assert.equal(gf.seen.length, 1)
+    held[0].writeHead(200, { 'Content-Type': 'application/json' })
+    held[0].end(JSON.stringify({ text: 'done' }))
+    assert.equal((await first).status, 200)
+    const third = notes.post(summaryBody())
+    await until('the third call upstream', () => gf.seen.length === 2, 5000)
+    held[1].writeHead(200, { 'Content-Type': 'application/json' })
+    held[1].end(JSON.stringify({ text: 'done' }))
+    assert.equal((await third).status, 200)
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test("summary: GetFlashed down gets 502 with a clear message, and the slot is freed", async () => {
+  const dead = await freePort()
+  const notes = await startNotes({ FLASHCARDS_URL: `http://127.0.0.1:${dead}` })
+  try {
+    for (let i = 0; i < 2; i++) {
+      const res = await notes.post(summaryBody())
+      assert.equal(res.status, 502)
+      assert.equal(res.json.error, "GetFlashed can't be reached right now.")
+    }
+  } finally {
+    await notes.stop()
+  }
+})
+
+test('summary: an upstream that sends something other than JSON gets 502', async () => {
+  const gf = await startFakeGetFlashed((req, res) => {
+    res.writeHead(502, { 'Content-Type': 'text/html' })
+    res.end('<html>Bad gateway</html>')
+  })
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const res = await notes.post(summaryBody())
+    assert.equal(res.status, 502)
+    assert.ok(res.json?.error, 'a JSON error, not the HTML')
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: an upstream that takes too long gets 504, is cut off, and the slot is freed', async () => {
+  const gf = await startFakeGetFlashed((req, res, body, entry) => {
+    if (gf.seen.length === 1) return // never answers
+    answer(200, { text: 'x' })(req, res)
+  })
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url, FLASHCARDS_TIMEOUT_MS: '600' })
+  try {
+    const res = await notes.post(summaryBody())
+    assert.equal(res.status, 504)
+    assert.match(res.json.error, /too long|time/i)
+    await until('upstream to see the call cut off', () => gf.seen[0].aborted, 3000)
+    assert.equal((await notes.post(summaryBody())).status, 200)
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: a browser disconnect aborts the upstream call and frees the slot', async () => {
+  const gf = await startFakeGetFlashed((req, res) => {
+    if (gf.seen.length > 1) answer(200, { text: 'x' })(req, res)
+  })
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const body = summaryBody()
+    const req = http.request(`${notes.base}/api/summary`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': body.length, Authorization: `Bearer ${notes.token}` },
+    })
+    req.on('error', () => {})
+    req.end(body)
+    await until('the call upstream', () => gf.seen.length === 1, 5000)
+    req.destroy()
+    await until('upstream to see the call aborted', () => gf.seen[0].aborted, 3000)
+    const next = await until('the slot to be free', async () => {
+      const res = await notes.post(summaryBody())
+      return res.status === 429 ? null : res
+    })
+    assert.equal(next.status, 200)
+
+    // A browser that goes away halfway through the upload frees the slot too.
+    const partial = http.request(`${notes.base}/api/summary`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': 5000, Authorization: `Bearer ${notes.token}` },
+    })
+    partial.on('error', () => {})
+    partial.write('{"title":')
+    await sleep(200)
+    partial.destroy()
+    const after = await until('the slot to be free after a cut-off upload', async () => {
+      const res = await notes.post(summaryBody())
+      return res.status === 429 ? null : res
+    })
+    assert.equal(after.status, 200)
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test("a summary in progress doesn't delay sync", async () => {
+  const gf = await startFakeGetFlashed(() => {}) // never answers
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const pending = notes.post(summaryBody())
+    await until('the call upstream', () => gf.seen.length === 1, 5000)
+    const started = Date.now()
+    const note = { kind: 'note', id: 'sum-n', updatedAt: T, deleted: false, data: { meta: { id: 'sum-n', notebookId: 'x', title: 't', text: '', createdAt: T, updatedAt: T, trashedAt: null }, content: '' } }
+    const res = await fetch(`${notes.base}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${notes.token}` },
+      body: JSON.stringify({ since: 0, device: DEVICE, changes: [note] }),
+    })
+    assert.equal(res.status, 200)
+    assert.ok(Date.now() - started < 2000, `sync took ${Date.now() - started} ms`)
+    assert.equal((await res.json()).accepted.length, 1)
+    await gf.close()
+    assert.equal((await pending).status, 502)
+  } finally {
+    await notes.stop()
+  }
+})
+
+test('summary: no logging of the body, the title, the text or the reply', async () => {
+  const gf = await startFakeGetFlashed((req, res, body) => {
+    if (JSON.parse(body).title.startsWith('fail')) return answer(502, { error: 'REPLY-SECRET-ERROR upstream failed' })(req, res)
+    answer(200, { text: 'REPLY-SECRET-SUMMARY' })(req, res)
+  })
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  const dead = await startNotes({ FLASHCARDS_URL: 'http://127.0.0.1:9' })
+  try {
+    const marks = { title: 'TITLE-SECRET', text: 'TEXT-SECRET', images: [{ mime: 'image/png', base64: 'IMAGE-SECRET' }] }
+    await notes.post(summaryBody(marks))
+    await notes.post(summaryBody({ ...marks, title: 'fail TITLE-SECRET' }))
+    await dead.post(summaryBody(marks))
+    await notes.post(bigSummaryBody(10 * MB + 1024))
+    await sleep(200)
+    for (const n of [notes, dead]) {
+      const out = n.output()
+      for (const secret of ['TITLE-SECRET', 'TEXT-SECRET', 'IMAGE-SECRET', 'REPLY-SECRET', 'Mitochondria', SYNC_KEY]) {
+        assert.ok(!out.includes(secret), `the log does not contain ${secret}`)
+      }
+    }
+  } finally {
+    await notes.stop()
+    await dead.stop()
+    await gf.close()
+  }
+})
+
+test('summary: 64 pictures, 10 MB body: extra RSS stays under 100 MB', async (t) => {
+  const gf = await startFakeGetFlashed(answer(200, { text: 'A summary.' }))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const body = bigSummaryBody(10 * MB - 4096, 64)
+    assert.ok(body.length > 9.9 * MB && body.length < 10 * MB, `body is ${body.length} bytes`)
+    const before = notes.rss().now
+    let sampled = 0
+    const sampler = setInterval(() => (sampled = Math.max(sampled, notes.rss().now)), 10)
+    const peaks = []
+    for (let i = 0; i < 8; i++) {
+      const res = await notes.post(body)
+      assert.equal(res.status, 200)
+      peaks.push(Math.max(sampled, notes.rss().peak) - before)
+    }
+    clearInterval(sampler)
+    const extra = Math.max(...peaks)
+    const after = notes.rss().now
+    t.diagnostic(
+      `summary memory: before ${(before / MB).toFixed(1)} MB, after 8 calls ${(after / MB).toFixed(1)} MB, ` +
+        `peak extra ${(extra / MB).toFixed(1)} MB (per call: ${peaks.map((p) => (p / MB).toFixed(0)).join(', ')}), sampled peak extra ${((sampled - before) / MB).toFixed(1)} MB`,
+    )
+    assert.ok(extra < 100 * MB, `extra RSS was ${(extra / MB).toFixed(1)} MB`)
+    assert.ok(gf.seen.every((c) => c.body.length === body.length))
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('pictures still upload whole, with a stated length and with a chunked body', async () => {
+  const notes = await startNotes()
+  try {
+    const upload = (bytes, chunked) =>
+      fetch(`${notes.base}/api/asset/${crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 40)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${notes.token}` },
+        // A stream body has no length, so it is sent chunked.
+        ...(chunked ? { body: new ReadableStream({ start: (c) => (c.enqueue(bytes.subarray(0, 1000)), c.enqueue(bytes.subarray(1000)), c.close()) }), duplex: 'half' } : { body: bytes }),
+      })
+    for (const chunked of [false, true]) {
+      const bytes = crypto.randomBytes(300_000)
+      const put = await upload(bytes, chunked)
+      assert.equal(put.status, 201, `chunked: ${chunked}`)
+      const got = await fetch(put.url, { headers: { Authorization: `Bearer ${notes.token}` } })
+      assert.ok(Buffer.from(await got.arrayBuffer()).equals(bytes))
+    }
+  } finally {
+    await notes.stop()
+  }
 })

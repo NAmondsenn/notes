@@ -14,8 +14,11 @@
  *   HOST            address to listen on        (default: 0.0.0.0)
  *   TIDAL_URL       Tidal's address, e.g. http://127.0.0.1:8790 (optional)
  *   TIDAL_SYNC_KEY  the key Tidal was given; with TIDAL_URL, notebooks stay in step with Tidal's subjects
+ *   FLASHCARDS_URL  GetFlashed's address, e.g. http://127.0.0.1:3000 (optional); with TIDAL_SYNC_KEY, notes can be summarised
+ *   FLASHCARDS_TIMEOUT_MS  how long to wait for a summary (default: 100000, a little over GetFlashed's own 90 seconds)
  */
 import http from 'node:http'
+import https from 'node:https'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -30,6 +33,8 @@ const HOST = process.env.HOST ?? '0.0.0.0'
 const PASSWORD = process.env.NOTES_PASSWORD ?? ''
 const TIDAL_URL = (process.env.TIDAL_URL ?? '').replace(/\/+$/, '')
 const TIDAL_SYNC_KEY = process.env.TIDAL_SYNC_KEY ?? ''
+const FLASHCARDS_URL = (process.env.FLASHCARDS_URL ?? '').replace(/\/+$/, '')
+const SUMMARY_TIMEOUT = Number(process.env.FLASHCARDS_TIMEOUT_MS) || 100_000
 
 if (PASSWORD.length < 8) {
   console.error('Set NOTES_PASSWORD to a password of at least 8 characters before starting the server.')
@@ -43,6 +48,8 @@ const MAX_ASSET = 64 * 1024 * 1024
 const ASSET_ID = /^[a-f0-9]{40}$/
 const MAX_REPLY_CHARS = 8_000_000
 const MAX_REPLY_ROWS = 500
+// A summary request carries the note's text and up to 20 page pictures as base64.
+const MAX_SUMMARY = 10 * 1024 * 1024
 const LOGIN_WINDOW = 15 * 60 * 1000
 // After this many wrong tries from one address, sign-in is timed out for a while,
 // and the wait doubles with each further try (1, 2, 4… minutes) up to LOCK_CAP.
@@ -490,6 +497,77 @@ async function tidalTimerProxy(req, res) {
   }
 }
 
+let summaryBusy = false
+
+/**
+ * Sends JSON bytes to GetFlashed and returns { status, text }. This is node:http rather than fetch
+ * because fetch copies a Buffer body (about 75 MB more at the peak for a 10 MB request).
+ */
+function postBytes(url, body, signal) {
+  return new Promise((resolve, reject) => {
+    const client = url.startsWith('https:') ? https : http
+    const call = client.request(
+      url,
+      { method: 'POST', headers: { Authorization: `Bearer ${TIDAL_SYNC_KEY}`, 'Content-Type': 'application/json', 'Content-Length': body.length }, signal },
+      (reply) => {
+        const parts = []
+        reply.on('data', (part) => parts.push(part))
+        reply.on('end', () => resolve({ status: reply.statusCode, text: Buffer.concat(parts).toString('utf8') }))
+        reply.on('error', reject)
+      },
+    )
+    call.on('error', reject)
+    call.end(body)
+  })
+}
+
+/**
+ * Asks GetFlashed to summarise a note. The body is not parsed here (GetFlashed checks it): the same
+ * bytes are read once and sent on, so a 10 MB request costs about one extra copy. Nothing from the
+ * request or the reply is ever logged.
+ */
+async function summary(req, res) {
+  if (!FLASHCARDS_URL || !TIDAL_SYNC_KEY) return send(res, 404, { error: "Summaries aren't set up on this server." })
+  // The flag comes before the body is read, so a second caller never has its body buffered.
+  if (summaryBusy) return send(res, 429, { error: 'A summary is already being made. Try again in a moment.' })
+  summaryBusy = true
+  const controller = new AbortController()
+  let timedOut = false
+  let timer
+  // If the browser goes away before the answer is sent, stop waiting on GetFlashed too.
+  res.on('close', () => {
+    if (!res.writableFinished) controller.abort()
+  })
+  try {
+    if (!/^application\/json\s*(;|$)/i.test(String(req.headers['content-type'] ?? ''))) {
+      return send(res, 415, { error: 'Send the summary request as JSON.' })
+    }
+    const body = await readBytes(req, MAX_SUMMARY)
+    // The clock starts once the upload is in, so a slow connection doesn't eat into GetFlashed's time.
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, SUMMARY_TIMEOUT)
+    let reply
+    try {
+      reply = await postBytes(`${FLASHCARDS_URL}/internal/ai/summary`, body, controller.signal)
+    } catch {
+      if (res.destroyed) return
+      if (timedOut) return send(res, 504, { error: 'GetFlashed took too long to make the summary. Try again, or with fewer pages.' })
+      return send(res, 502, { error: "GetFlashed can't be reached right now." })
+    }
+    try {
+      JSON.parse(reply.text)
+    } catch {
+      return send(res, 502, { error: 'GetFlashed sent a reply this server could not read.' })
+    }
+    return send(res, reply.status, reply.text)
+  } finally {
+    clearTimeout(timer)
+    summaryBusy = false
+  }
+}
+
 let tidalDue = Infinity
 
 /** Sync with Tidal after `delay` ms, unless a round is already due sooner. */
@@ -511,18 +589,25 @@ function scheduleTidal(delay) {
 
 function readBytes(req, limit) {
   return new Promise((resolve, reject) => {
+    // When the sender says how long the body is, copy it into one buffer as it arrives. Keeping
+    // every small chunk and joining them at the end costs twice the size at the peak, and the
+    // scattered chunks leave memory that is slow to come back. (Node stops a body at its stated
+    // length, so the buffer never overflows.)
+    const declared = Number(req.headers['content-length'])
+    const whole = Number.isInteger(declared) && declared > 0 && declared <= limit ? Buffer.allocUnsafe(declared) : null
     const chunks = []
     let size = 0
     req.on('data', (chunk) => {
-      size += chunk.length
-      if (size > limit) {
+      if (size + chunk.length > limit) {
         reject(Object.assign(new Error('Request too large'), { status: 413 }))
         req.destroy()
         return
       }
-      chunks.push(chunk)
+      if (whole) chunk.copy(whole, size)
+      else chunks.push(chunk)
+      size += chunk.length
     })
-    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('end', () => resolve(whole ? whole.subarray(0, size) : Buffer.concat(chunks)))
     req.on('error', reject)
   })
 }
@@ -737,6 +822,10 @@ async function api(req, res, route) {
   if (route.startsWith('/asset/')) {
     if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
     return asset(req, res, route.slice('/asset/'.length))
+  }
+  if (route === '/summary' && req.method === 'POST') {
+    if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
+    return summary(req, res)
   }
   if (route === '/tidal' && (req.method === 'GET' || req.method === 'POST')) {
     if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
