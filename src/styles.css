@@ -503,10 +503,6 @@ textarea {
   margin-left: 0;
 }
 
-.nb-row .row-title {
-  min-width: 0;
-}
-
 /* Carrying a note or a subfolder (see lib/folderDrag.ts): the folder it would land in is outlined. */
 .row.is-drop {
   background: var(--accent-soft);
@@ -1047,6 +1043,11 @@ textarea {
 .menu-label {
   flex: 1;
   min-width: 0;
+}
+
+/* A long name with no spaces wraps instead of widening the dialog. */
+.choose-list .menu-label {
+  overflow-wrap: anywhere;
 }
 
 .menu-hint {

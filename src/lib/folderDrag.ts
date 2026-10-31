@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
 import { canMoveFolder } from './folders'
 import type { Library } from './library'
 import type { Notebook } from './types'
-import { NARROW } from './util'
+import { NARROW, useLatest } from './util'
 
 /** What is being carried: a note and the folder it is in, or a subfolder. */
 export type Dragged = { kind: 'note'; id: string; from: string } | { kind: 'folder'; id: string }
@@ -32,8 +32,6 @@ function usePointerAndRoom(): boolean {
   return ok
 }
 
-const IN_FIELD = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
-
 /**
  * Drag and drop for the sidebar, with HTML5 drag events: note rows and subfolder rows are carried,
  * folder rows take them. Off on touch screens and narrow windows. `moved` gets the folder that
@@ -42,8 +40,7 @@ const IN_FIELD = 'input, textarea, select, [contenteditable]:not([contenteditabl
 export function useFolderDrag(lib: Pick<Library, 'notebooks' | 'updateNote' | 'moveNotebook'>, moved: (folderId: string) => void) {
   const enabled = usePointerAndRoom()
   const carried = useRef<Dragged | null>(null)
-  const notebooks = useRef(lib.notebooks)
-  notebooks.current = lib.notebooks
+  const notebooks = useLatest(lib.notebooks)
   const [dragging, setDragging] = useState<string | null>(null)
   const [dropId, setDropId] = useState<string | null>(null)
 
@@ -58,10 +55,10 @@ export function useFolderDrag(lib: Pick<Library, 'notebooks' | 'updateNote' | 'm
       ? {
           draggable: true,
           onDragStart: (event: DragEvent<HTMLElement>) => {
-            // Dragging selected text out of a field is not picking up the row.
-            if ((event.target as HTMLElement).closest?.(IN_FIELD)) return event.preventDefault()
             event.stopPropagation()
-            event.dataTransfer.setData('text/plain', dragged.id)
+            // A private type: with text/plain the editor would insert the id if the row were dropped on the page.
+            // Nothing reads it back; what is carried is in `carried`. Firefox needs some data to start a drag.
+            event.dataTransfer.setData('application/x-notes-row', dragged.id)
             event.dataTransfer.effectAllowed = 'move'
             carried.current = dragged
             setDragging(dragged.id)
@@ -99,7 +96,6 @@ export function useFolderDrag(lib: Pick<Library, 'notebooks' | 'updateNote' | 'm
   }
 
   return {
-    enabled,
     /** Id of the note or folder being carried, for styling. */
     dragging,
     /** Id of the folder it would land in. */

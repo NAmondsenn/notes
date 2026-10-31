@@ -141,6 +141,7 @@ export function Dialog({ request, onClose }: Props) {
 
   return (
     <Shell title={request.title} onClose={onClose}>
+      {!request.options.some((o) => !o.heading && !o.current) && <p className="dialog-body">No other folder to move it to.</p>}
       <div className="choose-list">
         {request.options.map((option) =>
           option.heading ? (

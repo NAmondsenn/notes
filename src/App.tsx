@@ -10,7 +10,7 @@ import { applyAccent, DEFAULT_ACCENT } from './lib/accent'
 import { readBackup, store } from './lib/db'
 import { useLibrary, type NewNote } from './lib/library'
 import { onRemoteUpdate, passGate, signIn, signOut, startSync, syncNow, useSyncState } from './lib/sync'
-import { canMoveFolder, folderChoices, folderDeleteBody, topFolderOf } from './lib/folders'
+import { canMoveFolder, folderChoices, folderDeleteBody, folderPath, topFolderOf } from './lib/folders'
 import { TEMPLATES, TEMPLATES_NOTEBOOK, fromTemplate, templatesNotebook } from './lib/templates'
 import type { NoteMeta, Notebook, SortMode, ThemeMode } from './lib/types'
 import { cx, isNarrow, pickFiles, saveFile, useEvent, useLatest, useLocalState, useNarrow } from './lib/util'
@@ -161,7 +161,7 @@ export default function App() {
       lib.notebooks[0]?.id ??
       lib.createNotebook('Notes').id
     const note = lib.createNote(target, init)
-    setCollapsed((list) => list.filter((id) => id !== target))
+    reveal(target)
     setCurrentId(note.id)
     // A note that arrives with a name (from the quick switcher) is ready to be written in.
     setFocusTitleFor(init?.title ? null : note.id)
@@ -185,7 +185,7 @@ export default function App() {
       const target = beside ?? lib.notebooks.find((nb) => nb.id !== home?.id)?.id ?? lib.createNotebook('Notes').id
       const note = lib.createNote(target, { content: doc?.content ?? '', text: own.text, paper: own.paper })
       if (own.tags?.length) lib.updateNote(note.id, { tags: own.tags })
-      setCollapsed((list) => list.filter((x) => x !== target))
+      reveal(target)
       setCurrentId(note.id)
       setFocusTitleFor(note.id)
       if (isNarrow()) setSidebarOpen(false)
@@ -237,7 +237,7 @@ export default function App() {
       confirm: 'Create',
       onSubmit: (name) => {
         lib.createNotebook(name, parent.id)
-        setCollapsed((list) => list.filter((id) => id !== parent.id))
+        reveal(parent.id)
       },
     })
   })
@@ -272,7 +272,7 @@ export default function App() {
       options: folderChoices(lib.notebooks, () => true, note.notebookId),
       onChoose: (notebookId) => {
         lib.updateNote(note.id, { notebookId })
-        setCollapsed((list) => list.filter((id) => id !== notebookId))
+        reveal(notebookId)
       },
     })
   })
@@ -284,7 +284,7 @@ export default function App() {
       // Not itself or anything below it, and a subfolder never goes to the top.
       options: folderChoices(lib.notebooks, (id) => canMoveFolder(lib.notebooks, folder.id, id), folder.parentId),
       onChoose: (parentId) => {
-        if (lib.moveNotebook(folder.id, parentId)) setCollapsed((list) => list.filter((id) => id !== parentId))
+        if (lib.moveNotebook(folder.id, parentId)) reveal(parentId)
       },
     })
   })
@@ -331,7 +331,7 @@ export default function App() {
       }
     }
     if (last) {
-      setCollapsed((list) => list.filter((id) => id !== target))
+      reveal(target)
       openNote(last.id)
     }
   })
@@ -363,6 +363,15 @@ export default function App() {
       console.error(err)
       notify(err instanceof Error ? err.message : 'That backup could not be restored.')
     }
+  })
+
+  /** Opens a folder and every folder above it, so what was put in it can be seen. */
+  const reveal = useEvent((folderId: string) => {
+    const path = folderPath(lib.notebooks, folderId)
+    const open = new Set(path.map((nb) => nb.id))
+    // Folders whose parent is gone are listed under Unfiled.
+    if (path[0]?.parentId) open.add('__unfiled__')
+    setCollapsed((list) => list.filter((id) => !open.has(id)))
   })
 
   const toggleNotebook = useEvent((id: string) => {
