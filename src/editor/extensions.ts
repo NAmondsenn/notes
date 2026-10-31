@@ -1,5 +1,6 @@
 import { Extension, type Editor } from '@tiptap/core'
-import { NodeSelection } from '@tiptap/pm/state'
+import type { Node as PMNode } from '@tiptap/pm/model'
+import { NodeSelection, type SelectionRange } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
 import Link from '@tiptap/extension-link'
@@ -148,8 +149,8 @@ const Shortcuts = Extension.create({
 
   addKeyboardShortcuts() {
     const resize = (step: 1 | -1) => () => {
-      const next = nextFontSize(currentFontSize(this.editor), step)
-      return next == null ? true : this.editor.commands.setFontSize(`${next}pt`)
+      stepFontSize(this.editor, step)
+      return true
     }
     // With a picture selected, the alignment shortcuts move the picture.
     const alignImage = (align: 'center' | 'right' | null) => () =>
@@ -236,10 +237,7 @@ export const DEFAULT_FONT_SIZE = 12
 /** Heading sizes in pt. Must match `.doc h1`, `h2` and `h3` in styles.css. */
 export const HEADING_FONT_SIZES: Record<number, number> = { 1: 20, 2: 16, 3: 13 }
 
-/**
- * The size the buttons and shortcuts step from: an explicit size on the text (the first run, for
- * a mixed selection), else the heading's own size, else the default.
- */
+/** The size at the caret: an explicit size on the text, else its heading's own size, else the default. */
 export function currentFontSize(editor: Editor): number {
   const now = /^([\d.]+)pt$/.exec((editor.getAttributes('textStyle').fontSize as string | null) ?? '')
   if (now) return Number(now[1])
@@ -254,6 +252,71 @@ export function nextFontSize(current: number, step: 1 | -1): number | null {
   const next =
     step > 0 ? FONT_SIZES.find((size) => size > current) : [...FONT_SIZES].reverse().find((size) => size < current)
   return next ?? null
+}
+
+/** A stretch of one run of text that takes a new text-style mark (the old one's other attributes kept). */
+export interface FontStep {
+  from: number
+  to: number
+  attrs: Record<string, unknown>
+}
+
+/**
+ * The runs of text in the ranges that can step, each from its own size as Word does: its own
+ * size, else its heading's, else the default. So a step up never shrinks anything and a step down
+ * never grows anything. A run already at the end of the list, and code, stay as they are.
+ */
+export function fontSteps(doc: PMNode, ranges: readonly { $from: { pos: number }; $to: { pos: number } }[], step: 1 | -1): FontStep[] {
+  const steps: FontStep[] = []
+  for (const range of ranges) {
+    const [start, end] = [range.$from.pos, range.$to.pos]
+    doc.nodesBetween(start, end, (node, pos, parent) => {
+      if (!node.isText || parent?.type.name === 'codeBlock' || node.marks.some((m) => m.type.name === 'code')) return
+      const own = node.marks.find((m) => m.type.name === 'textStyle')
+      const set = /^([\d.]+)pt$/.exec((own?.attrs.fontSize as string | null) ?? '')
+      const heading = parent?.type.name === 'heading' ? HEADING_FONT_SIZES[parent.attrs.level as number] : undefined
+      const next = nextFontSize(set ? Number(set[1]) : (heading ?? DEFAULT_FONT_SIZE), step)
+      if (next == null) return
+      steps.push({ from: Math.max(pos, start), to: Math.min(pos + node.nodeSize, end), attrs: { ...own?.attrs, fontSize: `${next}pt` } })
+    })
+  }
+  return steps
+}
+
+/** The caret is in code, where sizes are left alone. */
+function caretInCode(editor: Editor): boolean {
+  const { $from } = editor.state.selection
+  return $from.parent.type.name === 'codeBlock' || $from.marks().some((m) => m.type.name === 'code')
+}
+
+/** Whether `stepFontSize` would change anything: for a range, whether any run of text can step. */
+export function canStepFontSize(editor: Editor, step: 1 | -1): boolean {
+  const { selection } = editor.state
+  if (selection.empty) return !caretInCode(editor) && nextFontSize(currentFontSize(editor), step) != null
+  return fontSteps(editor.state.doc, selection.ranges as readonly SelectionRange[], step).length > 0
+}
+
+/**
+ * One step up or down the size list. A caret sets the size for what is typed next. A range steps
+ * every run of text from its own size, in one transaction so a single undo reverts it.
+ */
+export function stepFontSize(editor: Editor, step: 1 | -1): boolean {
+  if (!canStepFontSize(editor, step)) return false
+  const { selection } = editor.state
+  if (selection.empty) {
+    return editor.chain().focus().setFontSize(`${nextFontSize(currentFontSize(editor), step)}pt`).run()
+  }
+  return editor
+    .chain()
+    .focus()
+    .command(({ tr, state }) => {
+      const textStyle = state.schema.marks.textStyle
+      for (const { from, to, attrs } of fontSteps(tr.doc, tr.selection.ranges as readonly SelectionRange[], step)) {
+        tr.addMark(from, to, textStyle.create(attrs))
+      }
+      return true
+    })
+    .run()
 }
 
 /** Text colours: a row of greys, then eight hues in a strong, a deep and a pale shade. */

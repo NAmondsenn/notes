@@ -46,8 +46,8 @@ import {
   HIGHLIGHT_COLORS,
   TEXT_COLORS,
   cleanFontSize,
-  currentFontSize,
-  nextFontSize,
+  canStepFontSize,
+  stepFontSize,
   selectedImage,
 } from './extensions'
 
@@ -358,14 +358,10 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
   const itemType = editor.isActive('taskItem') ? 'taskItem' : 'listItem'
   const inTable = editor.isActive('table')
   const plainStyle = style !== 'code'
-  // Steps from the text's real size, as the keyboard shortcut does. A mixed selection steps from its
-  // first run, which is what the size box shows.
-  const stepFrom = currentFontSize(editor)
-  const smaller = nextFontSize(stepFrom, -1)
-  const larger = nextFontSize(stepFrom, 1)
-  const stepSize = (to: number | null) => {
-    if (to != null) editor.chain().focus().setFontSize(`${to}pt`).run()
-  }
+  // Each run of text steps from its own size, so the buttons are off only when no run can step
+  // (everything is at the end of the list, or is code).
+  const canSmaller = canStepFontSize(editor, -1)
+  const canLarger = canStepFontSize(editor, 1)
 
   return (
     <div
@@ -442,7 +438,7 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
           }
         </Dropdown>
 
-        <Tool label="Decrease font size" disabled={!plainStyle || smaller == null} onClick={() => stepSize(smaller)}>
+        <Tool label="Decrease font size" disabled={!canSmaller} onClick={() => stepFontSize(editor, -1)}>
           <Minus size={ICON} />
         </Tool>
         <Dropdown
@@ -471,7 +467,7 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
             />
           )}
         </Dropdown>
-        <Tool label="Increase font size" disabled={!plainStyle || larger == null} onClick={() => stepSize(larger)}>
+        <Tool label="Increase font size" disabled={!canLarger} onClick={() => stepFontSize(editor, 1)}>
           <Plus size={ICON} />
         </Tool>
 
