@@ -10,7 +10,7 @@ import { applyAccent, DEFAULT_ACCENT } from './lib/accent'
 import { readBackup, store } from './lib/db'
 import { useLibrary, type NewNote } from './lib/library'
 import { onRemoteUpdate, passGate, signIn, signOut, startSync, syncNow, useSyncState } from './lib/sync'
-import { folderDeleteBody } from './lib/folders'
+import { canMoveFolder, folderChoices, folderDeleteBody, topFolderOf } from './lib/folders'
 import { TEMPLATES, TEMPLATES_NOTEBOOK, fromTemplate, templatesNotebook } from './lib/templates'
 import type { NoteMeta, Notebook, SortMode, ThemeMode } from './lib/types'
 import { cx, isNarrow, pickFiles, saveFile, useEvent, useLatest, useLocalState, useNarrow } from './lib/util'
@@ -57,6 +57,8 @@ export default function App() {
 
   const current = lib.notes.find((n) => n.id === currentId) ?? null
   const currentNotebook = current ? lib.notebooks.find((nb) => nb.id === current.notebookId) : undefined
+  // The subject of the open note is its top-level folder; a note in an orphan folder or Unfiled has none.
+  const currentSubject = current && current.trashedAt == null ? topFolderOf(lib.notebooks, current.notebookId) : undefined
 
   useEffect(() => {
     applyTheme(theme)
@@ -213,7 +215,7 @@ export default function App() {
   const newNotebook = useEvent(() => {
     setDialog({
       kind: 'prompt',
-      title: 'New notebook',
+      title: 'New folder',
       label: 'Name, for example a subject',
       confirm: 'Create',
       onSubmit: (name) => {
@@ -226,11 +228,25 @@ export default function App() {
     })
   })
 
+  const newSubfolder = useEvent((parent: Notebook) => {
+    setDialog({
+      kind: 'prompt',
+      title: 'New subfolder',
+      label: 'Folder name',
+      body: `Inside “${parent.name}”.`,
+      confirm: 'Create',
+      onSubmit: (name) => {
+        lib.createNotebook(name, parent.id)
+        setCollapsed((list) => list.filter((id) => id !== parent.id))
+      },
+    })
+  })
+
   const renameNotebook = useEvent((nb: Notebook) => {
     setDialog({
       kind: 'prompt',
-      title: 'Rename notebook',
-      label: 'Notebook name',
+      title: 'Rename folder',
+      label: 'Folder name',
       initial: nb.name,
       confirm: 'Rename',
       onSubmit: (name) => lib.updateNotebook(nb.id, { name }),
@@ -251,16 +267,24 @@ export default function App() {
   const moveNote = useEvent((note: NoteMeta) => {
     setDialog({
       kind: 'choose',
-      title: 'Move to notebook',
-      options: lib.notebooks.map((nb) => ({
-        id: nb.id,
-        label: nb.name,
-        color: nb.color,
-        current: nb.id === note.notebookId,
-      })),
+      title: 'Move to folder',
+      // Any folder will do for a note, the Templates folder included.
+      options: folderChoices(lib.notebooks, () => true, note.notebookId),
       onChoose: (notebookId) => {
         lib.updateNote(note.id, { notebookId })
         setCollapsed((list) => list.filter((id) => id !== notebookId))
+      },
+    })
+  })
+
+  const moveFolder = useEvent((folder: Notebook) => {
+    setDialog({
+      kind: 'choose',
+      title: 'Move to folder',
+      // Not itself or anything below it, and a subfolder never goes to the top.
+      options: folderChoices(lib.notebooks, (id) => canMoveFolder(lib.notebooks, folder.id, id), folder.parentId),
+      onChoose: (parentId) => {
+        if (lib.moveNotebook(folder.id, parentId)) setCollapsed((list) => list.filter((id) => id !== parentId))
       },
     })
   })
@@ -399,9 +423,11 @@ export default function App() {
         onNewFromTemplate={newFromTemplate}
         onJump={() => setSwitcherOpen(true)}
         onNewNotebook={newNotebook}
+        onNewSubfolder={newSubfolder}
         onRenameNotebook={renameNotebook}
         onDeleteNotebook={deleteNotebook}
         onMoveNote={moveNote}
+        onMoveNotebook={moveFolder}
         onDeleteForever={deleteForever}
         onEmptyTrash={emptyTrash}
         onImport={importDocuments}
@@ -450,7 +476,7 @@ export default function App() {
       )}
 
       <TidalPill
-        notebook={current && current.trashedAt == null ? currentNotebook : undefined}
+        notebook={currentSubject}
         detail={current?.title.trim() || undefined}
         trashed={current != null && current.trashedAt != null}
       />

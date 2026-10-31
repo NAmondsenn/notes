@@ -1,46 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ExternalLink, Pause, Play, Repeat, Square, Timer } from 'lucide-react'
 import { serverFetch } from '../lib/sync'
+import { useTidal, type TidalSubject } from '../lib/tidal'
 import type { Notebook } from '../lib/types'
 import { cx, useLatest } from '../lib/util'
 import { StudyPrompt, isTemplates, useStudyPrompt } from './StudyPrompt'
-
-export interface TidalSubject {
-  id: string
-  name: string
-  color: string
-  /** The notebook this subject is in Notes. */
-  itemId: string | null
-}
-
-interface TidalSession {
-  id: string
-  name: string
-  color: string
-  endTime: number
-  duration: number
-  source: string | null
-  detail: string | null
-}
-
-export interface TidalState {
-  timer: {
-    active: boolean
-    paused: boolean
-    /** Paused by Tidal because nothing happened for a while; carries on at the next activity. */
-    idle: boolean
-    elapsedMs: number
-    source: string | null
-    detail: string | null
-    subject: TidalSubject | null
-  }
-  goalSecs: number
-  /** The "Studying?" card's settings. Missing when Tidal is older than this app. */
-  prompt?: { enabled: boolean; afterMins: number; snoozedUntil: number }
-  subjects: TidalSubject[]
-  sessions: TidalSession[]
-  url: string | null
-}
 
 const SOURCES: Record<string, string> = { notes: 'Notes', flashcards: 'GetFlashed' }
 
@@ -60,60 +24,22 @@ function short(secs: number): string {
 }
 
 /**
- * Tidal's study timer, for the notebook that is open. Each notebook is a subject in Tidal,
- * so "Start Tidal" times that subject; the panel shows today's total and recent sessions.
+ * Tidal's study timer, for the open note's subject: its top-level folder, which `notebook` is (a
+ * note in a subfolder, an orphan or Unfiled passes the subject or nothing, never the subfolder).
+ * Each top-level folder is a subject in Tidal, so "Start Tidal" times that subject; the panel
+ * shows today's total and recent sessions.
  * Hidden when Notes has no Tidal set up, or when there is nothing to time from this note.
  * Also asks "Studying?" (StudyPrompt) after steady work with the timer off, which can show
  * even when there is no pill; `trashed` says the open note is in the Trash.
  */
 export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; detail?: string; trashed?: boolean }) {
-  const [data, setData] = useState<TidalState | null>(null)
-  // Whether the last ask got an answer. The pill keeps showing old data through a hiccup; the card must not.
-  const [reachable, setReachable] = useState(false)
-  const [syncedAt, setSyncedAt] = useState(0)
+  // Shared with the sidebar and the card, and asked for once (lib/tidal.ts).
+  const { data, reachable, syncedAt, apply } = useTidal()
   const [, setTick] = useState(0)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const root = useRef<HTMLDivElement>(null)
-
-  const apply = useCallback((next: TidalState) => {
-    setData(next)
-    setReachable(true)
-    setSyncedAt(Date.now())
-  }, [])
-
-  const load = useCallback(async () => {
-    try {
-      const res = await serverFetch('/tidal')
-      if (!res) return setData(null)
-      if (res.ok) apply(await res.json())
-      else {
-        setReachable(false)
-        if (res.status === 401 || res.status === 404) setData(null)
-      }
-    } catch {
-      // Offline: keep showing what we had.
-      setReachable(false)
-    }
-  }, [apply])
-
-  useEffect(() => {
-    void load()
-    const poll = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void load()
-    }, 10_000)
-    const onWake = () => {
-      if (document.visibilityState === 'visible') void load()
-    }
-    window.addEventListener('focus', onWake)
-    document.addEventListener('visibilitychange', onWake)
-    return () => {
-      window.clearInterval(poll)
-      window.removeEventListener('focus', onWake)
-      document.removeEventListener('visibilitychange', onWake)
-    }
-  }, [load])
 
   // Typing, clicking or scrolling tells Tidal you're here (at most every 30 s), so a session
   // doesn't pause while you work, and one that paused for being idle carries on.

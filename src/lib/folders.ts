@@ -75,6 +75,17 @@ export function folderPath(notebooks: Notebook[], id: string): Notebook[] {
   return path
 }
 
+/**
+ * Where a folder is, for a list of search results: names from the top joined with " / ". A folder
+ * that is gone, or whose chain doesn't reach a top-level folder, is under Unfiled, as in the sidebar.
+ */
+export function folderPathLabel(notebooks: Notebook[], id: string): string {
+  const path = folderPath(notebooks, id)
+  if (!path.length) return 'Unfiled'
+  const names = path.map((nb) => nb.name)
+  return (path[0].parentId ? ['Unfiled', ...names] : names).join(' / ')
+}
+
 /** The folder and everything below it; empty for an unknown folder. */
 export function subtreeIds(notebooks: Notebook[], id: string): string[] {
   if (!notebooks.some((nb) => nb.id === id)) return []
@@ -125,4 +136,37 @@ export function folderDeleteBody(notebooks: Notebook[], notes: NoteMeta[], id: s
   }
   if (subfolders) parts.push(`Its ${plural(subfolders, 'subfolder', 'subfolders')} will be deleted too.`)
   return parts.join(' ')
+}
+
+export interface FolderChoice {
+  id: string
+  label: string
+  color?: string
+  /** How many folders it is inside, for indenting. */
+  depth: number
+  /** The place the thing already is, which can't be picked. */
+  current?: boolean
+  /** A label for the folders after it, not a folder. */
+  heading?: boolean
+}
+
+/**
+ * The folders as a list for a "Move to folder" dialog: each under its parent, in the order of the
+ * sidebar. A folder `canPick` refuses leaves out, with everything below it. Folders whose parent is
+ * gone come last under an Unfiled heading, as in the sidebar.
+ */
+export function folderChoices(notebooks: Notebook[], canPick: (id: string) => boolean, currentId?: string | null): FolderChoice[] {
+  const { roots, orphans } = folderTree(notebooks)
+  const walk = (node: FolderNode, depth: number, out: FolderChoice[]) => {
+    const { id, name, color } = node.notebook
+    if (!canPick(id)) return
+    out.push({ id, label: name, color, depth, current: id === currentId })
+    for (const child of node.children) walk(child, depth + 1, out)
+  }
+  const choices: FolderChoice[] = []
+  for (const node of roots) walk(node, 0, choices)
+  const lost: FolderChoice[] = []
+  for (const node of orphans) walk(node, 1, lost)
+  if (lost.length) choices.push({ id: '__unfiled__', label: 'Unfiled', depth: 0, heading: true }, ...lost)
+  return choices
 }

@@ -663,7 +663,7 @@ function NoteEditor({
                     />
                     <MenuItem
                       icon={<FolderInput size={16} />}
-                      label="Move to notebook…"
+                      label="Move to folder…"
                       onSelect={run(() => onMove(note))}
                     />
                     <MenuItem

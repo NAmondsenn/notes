@@ -4,10 +4,10 @@ A clean, free word processor for organised notes. It runs in any modern browser,
 
 ## What it does
 
-- **Notebooks and notes** in a sidebar, with search across everything and a Trash you can restore from.
+- **Folders and notes** in a sidebar, with folders inside folders, search across everything (showing where each note is) and a Trash you can restore from. On a computer, drag a note or a subfolder onto a folder; on a phone use the ••• menu and *Move to folder…*. When Notes is linked to Tidal, each top-level folder also has a *Flashcards* row that opens its deck.
 - **Pins and tags**: pin a note to the top of the sidebar; add tags under a note's title and find notes by tag from the sidebar or by searching `#tag`.
 - **Quick switcher**: ⌘O / Ctrl+O jumps to any note by typing part of its name, or starts a new one with that name.
-- **Templates**: the arrow beside *New note* offers lecture notes, Cornell notes, a revision sheet, an essay plan, a lab report and more. Any note can be saved as a template of your own (they live in a notebook called *Templates*).
+- **Templates**: the arrow beside *New note* offers lecture notes, Cornell notes, a revision sheet, an essay plan, a lab report and more. Any note can be saved as a template of your own (they live in a folder called *Templates*).
 - **Writing tools**: headings, fonts and sizes (any size to one decimal place), bold/italic/underline, colours and highlights, bulleted, numbered and check lists, tables, images, links, quotes and code blocks.
 - **Find and replace** inside a note (⌘F / Ctrl+F).
 - **Equations**: type `$x^2$`, or use Insert → Equation. Formulas are written in LaTeX, with buttons for common symbols.

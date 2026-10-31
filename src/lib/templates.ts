@@ -116,9 +116,11 @@ export const TEMPLATES: Template[] = [
 /** Notes kept in a notebook with this name are offered as templates of your own. */
 export const TEMPLATES_NOTEBOOK = 'Templates'
 
+/** A subfolder with this name is an ordinary folder inside a subject, so only a top-level folder counts. */
+export const isTemplatesFolder = (nb: Notebook) => !nb.parentId && nb.name.trim().toLowerCase() === TEMPLATES_NOTEBOOK.toLowerCase()
+
 export function templatesNotebook(notebooks: Notebook[]): Notebook | undefined {
-  // A subfolder with this name is an ordinary folder inside a subject.
-  return notebooks.find((nb) => !nb.parentId && nb.name.trim().toLowerCase() === TEMPLATES_NOTEBOOK.toLowerCase())
+  return notebooks.find(isTemplatesFolder)
 }
 
 /** The user's own templates: the notes in their Templates notebook. */

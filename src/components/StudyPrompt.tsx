@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { createStudyActivity } from '../lib/studyActivity'
-import { TEMPLATES_NOTEBOOK } from '../lib/templates'
+import { isTemplatesFolder } from '../lib/templates'
+import type { TidalState, TidalSubject } from '../lib/tidal'
 import type { Notebook } from '../lib/types'
 import { useLatest } from '../lib/util'
-import type { TidalState, TidalSubject } from './TidalPill'
 
 const SNOOZE_MS = 30 * 60_000
 const CHECK_MS = 15_000
@@ -45,7 +45,8 @@ export function promptView(
   return subjects.length ? { kind: 'pick', subject: null, subjects } : null
 }
 
-export const isTemplates = (notebook?: Notebook) => notebook?.name.trim().toLowerCase() === TEMPLATES_NOTEBOOK.toLowerCase()
+/** `notebook` is the note's top-level folder (its subject), not a subfolder. */
+export const isTemplates = (notebook?: Notebook) => Boolean(notebook && isTemplatesFolder(notebook))
 
 /**
  * Decides when the card shows: after steady typing, clicking, scrolling or touching while the

@@ -26,9 +26,13 @@ export type DialogRequest =
   | {
       kind: 'choose'
       title: string
-      options: { id: string; label: string; color?: string; current?: boolean }[]
+      /** `depth` indents a folder under its parent; a `heading` is a label, not a choice. */
+      options: { id: string; label: string; color?: string; current?: boolean; depth?: number; heading?: boolean }[]
       onChoose: (id: string) => void
     }
+
+// Deeper folders stop moving right, so their names keep room.
+const MAX_INDENT = 6
 
 interface Props {
   request: DialogRequest | null
@@ -138,22 +142,29 @@ export function Dialog({ request, onClose }: Props) {
   return (
     <Shell title={request.title} onClose={onClose}>
       <div className="choose-list">
-        {request.options.map((option) => (
-          <button
-            key={option.id}
-            type="button"
-            className="menu-item"
-            disabled={option.current}
-            onClick={() => {
-              request.onChoose(option.id)
-              onClose()
-            }}
-          >
-            <span className="dot" style={{ background: option.color }} />
-            <span className="menu-label">{option.label}</span>
-            {option.current && <span className="menu-hint">Current</span>}
-          </button>
-        ))}
+        {request.options.map((option) =>
+          option.heading ? (
+            <div key={option.id} className="menu-heading">
+              {option.label}
+            </div>
+          ) : (
+            <button
+              key={option.id}
+              type="button"
+              className="menu-item"
+              style={option.depth ? { paddingLeft: `${10 + Math.min(option.depth, MAX_INDENT) * 16}px` } : undefined}
+              disabled={option.current}
+              onClick={() => {
+                request.onChoose(option.id)
+                onClose()
+              }}
+            >
+              <span className="dot" style={{ background: option.color }} />
+              <span className="menu-label">{option.label}</span>
+              {option.current && <span className="menu-hint">Current</span>}
+            </button>
+          ),
+        )}
       </div>
       <div className="dialog-actions">
         <button type="button" className="btn" onClick={onClose}>

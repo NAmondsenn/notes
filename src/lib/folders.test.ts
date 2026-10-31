@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { canMoveFolder, folderDeleteBody, folderPath, folderTree, subtreeIds, topFolderOf } from './folders'
+import { canMoveFolder, folderChoices, folderDeleteBody, folderPath, folderPathLabel, folderTree, subtreeIds, topFolderOf } from './folders'
 import type { FolderNode } from './folders'
 import { templatesNotebook } from './templates'
 import type { NoteMeta, Notebook } from './types'
@@ -185,5 +185,47 @@ describe('folderDeleteBody', () => {
 
   test('a folder without subfolders keeps the plain wording', () => {
     expect(folderDeleteBody(BOOKS, [n('a', 'linear')], 'linear')).toBe('Its 1 note will move to the Trash, where you can restore them.')
+  })
+})
+
+describe('folderPathLabel', () => {
+  test('joins the names from the top with " / "', () => {
+    expect(folderPathLabel(BOOKS, 'linear')).toBe('maths / algebra / linear')
+    expect(folderPathLabel(BOOKS, 'maths')).toBe('maths')
+  })
+
+  test('an unknown folder is Unfiled, and an orphan chain says so', () => {
+    expect(folderPathLabel(BOOKS, 'gone')).toBe('Unfiled')
+    const lost = [nb('lost', 'gone', 1), nb('below', 'lost', 2)]
+    expect(folderPathLabel(lost, 'below')).toBe('Unfiled / lost / below')
+  })
+
+  test('stops at a loop instead of repeating', () => {
+    const loop = [nb('a', 'b', 1), nb('b', 'a', 2)]
+    expect(folderPathLabel(loop, 'a')).toBe('Unfiled / b / a')
+  })
+})
+
+describe('folderChoices', () => {
+  const summary = (list: ReturnType<typeof folderChoices>) => list.map((c) => `${' '.repeat(c.depth)}${c.id}${c.current ? '*' : ''}`)
+
+  test('lists each folder under its parent, indented by depth', () => {
+    expect(summary(folderChoices(BOOKS, () => true))).toEqual(['maths', ' algebra', '  linear', ' calculus', 'art'])
+  })
+
+  test('marks where the thing already is', () => {
+    expect(summary(folderChoices(BOOKS, () => true, 'algebra'))).toContain(' algebra*')
+  })
+
+  test('leaves out a folder that cannot be picked, with everything below it', () => {
+    const list = folderChoices(BOOKS, (id) => canMoveFolder(BOOKS, 'algebra', id), 'maths')
+    expect(summary(list)).toEqual(['maths*', ' calculus', 'art'])
+  })
+
+  test('puts folders whose parent is gone last, under an Unfiled heading', () => {
+    const books = [nb('maths', undefined, 1), nb('lost', 'gone', 2), nb('below', 'lost', 3)]
+    const list = folderChoices(books, () => true)
+    expect(summary(list)).toEqual(['maths', '__unfiled__', ' lost', '  below'])
+    expect(list[1].heading).toBe(true)
   })
 })

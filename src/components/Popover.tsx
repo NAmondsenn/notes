@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Check } from 'lucide-react'
+import { Check, Ellipsis } from 'lucide-react'
 import { cx } from '../lib/util'
 
 interface PopoverProps {
@@ -143,4 +143,13 @@ export function MenuLabel({ children }: { children: ReactNode }) {
 
 export function MenuDivider() {
   return <div className="menu-divider" />
+}
+
+/** The ••• button at the end of a row, which opens its menu. */
+export function MoreButton({ label, ...rest }: { label: string } & ComponentProps<'button'>) {
+  return (
+    <button type="button" className="row-btn" aria-label={label} title={label} {...rest}>
+      <Ellipsis size={16} />
+    </button>
+  )
 }

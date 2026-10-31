@@ -96,7 +96,7 @@ export function pickFiles(accept: string, multiple = false): Promise<File[]> {
   })
 }
 
-const NARROW = '(max-width: 860px)'
+export const NARROW = '(max-width: 860px)'
 
 export function isNarrow(): boolean {
   return window.matchMedia(NARROW).matches

@@ -4,7 +4,7 @@ export const WELCOME_HTML = `
 <p>Notes is a simple place to write and keep your notes organised. Everything saves automatically as you type, and it keeps working without an internet connection.</p>
 <h2>Getting organised</h2>
 <ul>
-  <li><strong>Notebooks</strong> hold your notes. Make one for each subject with the <strong>New notebook</strong> button in the sidebar.</li>
+  <li><strong>Folders</strong> hold your notes. Make one for each subject with the <strong>New folder</strong> button in the sidebar, and put folders inside folders from a folder’s ••• menu.</li>
   <li><strong>Headings</strong> give a note structure. Open the outline (top right) to jump between them.</li>
   <li><strong>Search</strong> looks through every note you have written.</li>
 </ul>

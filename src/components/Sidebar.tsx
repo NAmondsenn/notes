@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ComponentProps } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowUpDown,
   ChevronDown,
@@ -8,7 +8,6 @@ import {
   CloudOff,
   Copy,
   Download,
-  Ellipsis,
   FileText,
   FileUp,
   FolderInput,
@@ -19,10 +18,8 @@ import {
   LogOut,
   Monitor,
   Moon,
-  Pencil,
   Pin,
   PinOff,
-  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -34,14 +31,18 @@ import {
   X,
 } from 'lucide-react'
 import { ACCENTS } from '../lib/accent'
-import { NOTEBOOK_COLORS, type Library } from '../lib/library'
+import { useFolderDrag } from '../lib/folderDrag'
+import { folderPathLabel, folderTree, type FolderNode } from '../lib/folders'
+import type { Library } from '../lib/library'
 import { fetchStorage, type StorageInfo, type SyncState } from '../lib/sync'
 import { countTags } from '../lib/tags'
 import { TEMPLATES, ownTemplates } from '../lib/templates'
+import { flashcardsHref, useTidal } from '../lib/tidal'
 import type { NoteMeta, Notebook, SortMode, ThemeMode } from '../lib/types'
 import { cx, shortDate } from '../lib/util'
 import { ColorPanel } from './ColorPanel'
-import { Dropdown, MenuDivider, MenuItem, MenuLabel } from './Popover'
+import { FolderRow, type FolderContext } from './FolderRow'
+import { Dropdown, MenuDivider, MenuItem, MenuLabel, MoreButton } from './Popover'
 
 export interface SidebarProps {
   lib: Library
@@ -66,9 +67,13 @@ export interface SidebarProps {
   /** Open the quick switcher. */
   onJump: () => void
   onNewNotebook: () => void
+  /** Make a folder inside this one. */
+  onNewSubfolder: (parent: Notebook) => void
   onRenameNotebook: (nb: Notebook) => void
   onDeleteNotebook: (nb: Notebook) => void
   onMoveNote: (note: NoteMeta) => void
+  /** Move a subfolder under another folder. */
+  onMoveNotebook: (nb: Notebook) => void
   onDeleteForever: (note: NoteMeta) => void
   onEmptyTrash: () => void
   onImport: () => void
@@ -167,14 +172,6 @@ function StorageRow() {
   )
 }
 
-function MoreButton({ label, ...rest }: { label: string } & ComponentProps<'button'>) {
-  return (
-    <button type="button" className="row-btn" aria-label={label} title={label} {...rest}>
-      <Ellipsis size={16} />
-    </button>
-  )
-}
-
 export function Sidebar(props: SidebarProps) {
   const { lib, currentId, collapsed, sort } = props
   const [query, setQuery] = useState('')
@@ -203,6 +200,19 @@ export function Sidebar(props: SidebarProps) {
     for (const [id, list] of map) map.set(id, sortNotes(list, sort))
     return map
   }, [live, sort])
+  const tree = useMemo(() => folderTree(lib.notebooks), [lib.notebooks])
+  // What a folder row counts: its own notes and everything beneath it, but nothing in the Trash.
+  const counts = useMemo(() => {
+    const map = new Map<string, number>()
+    const walk = (node: FolderNode): number => {
+      const total = node.children.reduce((sum, child) => sum + walk(child), byNotebook.get(node.notebook.id)?.length ?? 0)
+      map.set(node.notebook.id, total)
+      return total
+    }
+    for (const node of [...tree.roots, ...tree.orphans]) walk(node)
+    return map
+  }, [tree, byNotebook])
+  const orphanNotes = tree.orphans.reduce((sum, node) => sum + (counts.get(node.notebook.id) ?? 0), 0)
 
   const pinned = useMemo(
     () =>
@@ -228,10 +238,18 @@ export function Sidebar(props: SidebarProps) {
     return sortNotes(live.filter(matches), 'edited')
   }, [live, q])
 
-  const notebookOf = (id: string) => lib.notebooks.find((nb) => nb.id === id)
+  const tidal = useTidal()
+  // Opening a note on a phone closes the sidebar (App), so a drop only has to open the folder it landed in.
+  const drag = useFolderDrag(lib, (id) => {
+    if (collapsed.includes(id)) props.onToggleNotebook(id)
+  })
 
   const noteRow = (note: NoteMeta, detail?: string) => (
-    <div key={note.id} className={cx('row note-row', note.id === currentId && 'is-current', detail != null && 'has-detail')}>
+    <div
+      key={note.id}
+      className={cx('row note-row', note.id === currentId && 'is-current', detail != null && 'has-detail', drag.dragging === note.id && 'is-dragging')}
+      {...(detail == null && note.trashedAt == null ? drag.noteSource(note) : {})}
+    >
       <button type="button" className="row-main" onClick={() => props.onOpen(note.id)}>
         <span className="row-text">
           <span className={cx('row-title', !note.title.trim() && 'is-empty')}>{note.title.trim() || 'Untitled'}</span>
@@ -280,7 +298,7 @@ export function Sidebar(props: SidebarProps) {
               />
               <MenuItem
                 icon={<FolderInput size={16} />}
-                label="Move to notebook…"
+                label="Move to folder…"
                 onSelect={run(() => props.onMoveNote(note))}
               />
               <MenuItem
@@ -296,8 +314,24 @@ export function Sidebar(props: SidebarProps) {
     </div>
   )
 
+  const folders: FolderContext = {
+    collapsed,
+    notes: byNotebook,
+    counts,
+    flashcards: (id) => flashcardsHref(tidal.data, tidal.reachable, id),
+    drag,
+    renderNote: (note) => noteRow(note),
+    onToggle: props.onToggleNotebook,
+    onNewNote: props.onNewNote,
+    onNewSubfolder: props.onNewSubfolder,
+    onRename: props.onRenameNotebook,
+    onMove: props.onMoveNotebook,
+    onDelete: props.onDeleteNotebook,
+    onColour: (nb, color) => lib.updateNotebook(nb.id, { color }),
+  }
+
   return (
-    <aside className="sidebar" aria-label="Notebooks">
+    <aside className="sidebar" aria-label="Folders">
       <div className="sb-head">
         <span className="brand">Notes</span>
         <button
@@ -395,8 +429,8 @@ export function Sidebar(props: SidebarProps) {
               noteRow(
                 note,
                 q.startsWith('#')
-                  ? `${notebookOf(note.notebookId)?.name ?? 'Unfiled'} · ${(note.tags ?? []).map((t) => `#${t}`).join(' ')}`
-                  : `${notebookOf(note.notebookId)?.name ?? 'Unfiled'} · ${snippet(note.text, q)}`,
+                  ? `${folderPathLabel(lib.notebooks, note.notebookId)} · ${(note.tags ?? []).map((t) => `#${t}`).join(' ')}`
+                  : `${folderPathLabel(lib.notebooks, note.notebookId)} · ${snippet(note.text, q)}`,
               ),
             )
           ) : (
@@ -423,87 +457,11 @@ export function Sidebar(props: SidebarProps) {
               </section>
             )}
 
-            {lib.notebooks.map((nb) => {
-              const notes = byNotebook.get(nb.id) ?? []
-              const open = !collapsed.includes(nb.id)
-              return (
-                <section key={nb.id} className="nb">
-                  <div className="row nb-row">
-                    <button
-                      type="button"
-                      className="row-main"
-                      aria-expanded={open}
-                      onClick={() => props.onToggleNotebook(nb.id)}
-                    >
-                      <ChevronRight size={14} className={cx('chev', open && 'is-open')} />
-                      <span className="dot" style={{ background: nb.color }} />
-                      <span className="row-title">{nb.name}</span>
-                      <span className="row-count">{notes.length}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="row-btn"
-                      aria-label={`New note in ${nb.name}`}
-                      title="New note"
-                      onClick={() => props.onNewNote(nb.id)}
-                    >
-                      <Plus size={16} />
-                    </button>
-                    <Dropdown
-                      align="end"
-                      button={({ ref, toggle, open }) => (
-                        <MoreButton ref={ref} label="Notebook options" aria-expanded={open} onClick={toggle} />
-                      )}
-                    >
-                      {(close) => (
-                        <>
-                          <MenuItem
-                            icon={<Pencil size={16} />}
-                            label="Rename"
-                            onSelect={() => {
-                              close()
-                              props.onRenameNotebook(nb)
-                            }}
-                          />
-                          <div className="swatches is-inline">
-                            {NOTEBOOK_COLORS.map((color) => (
-                              <button
-                                key={color}
-                                type="button"
-                                className={cx('swatch', nb.color === color && 'is-current')}
-                                style={{ background: color }}
-                                aria-label={`Colour ${color}`}
-                                onClick={() => lib.updateNotebook(nb.id, { color })}
-                              />
-                            ))}
-                          </div>
-                          <MenuDivider />
-                          <MenuItem
-                            icon={<Trash2 size={16} />}
-                            label="Delete notebook"
-                            danger
-                            onSelect={() => {
-                              close()
-                              props.onDeleteNotebook(nb)
-                            }}
-                          />
-                        </>
-                      )}
-                    </Dropdown>
-                  </div>
-                  {open &&
-                    (notes.length ? (
-                      notes.map((note) => noteRow(note))
-                    ) : (
-                      <button type="button" className="nb-empty" onClick={() => props.onNewNote(nb.id)}>
-                        No notes yet. Add one
-                      </button>
-                    ))}
-                </section>
-              )
-            })}
+            {tree.roots.map((node) => (
+              <FolderRow key={node.notebook.id} node={node} depth={0} ctx={folders} />
+            ))}
 
-            {unfiled.length > 0 && (
+            {(unfiled.length > 0 || tree.orphans.length > 0) && (
               <section className="nb">
                 <div className="row nb-row">
                   <button
@@ -515,15 +473,23 @@ export function Sidebar(props: SidebarProps) {
                     <ChevronRight size={14} className={cx('chev', !collapsed.includes(UNFILED) && 'is-open')} />
                     <span className="dot" />
                     <span className="row-title">Unfiled</span>
-                    <span className="row-count">{unfiled.length}</span>
+                    <span className="row-count">{unfiled.length + orphanNotes}</span>
                   </button>
                 </div>
-                {!collapsed.includes(UNFILED) && unfiled.map((note) => noteRow(note))}
+                {!collapsed.includes(UNFILED) && (
+                  <>
+                    {/* Subfolders whose parent is gone, with everything in them. */}
+                    {tree.orphans.map((node) => (
+                      <FolderRow key={node.notebook.id} node={node} depth={1} ctx={folders} />
+                    ))}
+                    {unfiled.map((note) => noteRow(note))}
+                  </>
+                )}
               </section>
             )}
 
             <button type="button" className="add-notebook" onClick={props.onNewNotebook}>
-              <FolderPlus size={16} /> New notebook
+              <FolderPlus size={16} /> New folder
             </button>
 
             {tags.length > 0 && (

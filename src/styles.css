@@ -494,6 +494,46 @@ textarea {
   margin-bottom: 6px;
 }
 
+/* A subfolder steps right under its parent; past a few levels it stops, so titles keep their room. */
+.nb.is-sub {
+  margin: 0 0 0 12px;
+}
+
+.nb.is-sub.is-capped {
+  margin-left: 0;
+}
+
+.nb-row .row-title {
+  min-width: 0;
+}
+
+/* Carrying a note or a subfolder (see lib/folderDrag.ts): the folder it would land in is outlined. */
+.row.is-drop {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.row.is-dragging {
+  opacity: 0.45;
+}
+
+.row[draggable='true'] .row-main {
+  cursor: grab;
+}
+
+/* The link to a subject's flashcards: a plain row, not a note, with nothing to open or count. */
+.fc-row {
+  text-decoration: none;
+  gap: 7px;
+  padding: 0 8px 0 27px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+}
+
+.fc-row:hover {
+  color: var(--accent-ink);
+}
+
 .nb.is-trash {
   margin-top: 14px;
   padding-top: 10px;

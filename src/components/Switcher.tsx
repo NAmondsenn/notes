@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CornerDownLeft, Pin, Plus, Search } from 'lucide-react'
+import { folderPathLabel } from '../lib/folders'
 import type { NoteMeta, Notebook } from '../lib/types'
 import { cx, shortDate } from '../lib/util'
 
@@ -60,7 +61,13 @@ export function Switcher({ notes, notebooks, currentId, onOpen, onCreate, onClos
 
   const hits = useMemo<Hit[]>(() => {
     const live = notes.filter((n) => n.trashedAt == null)
-    const where = (n: NoteMeta) => names.get(n.notebookId)?.name ?? 'Unfiled'
+    // Where a note is, as "Maths / Algebra". Worked out once per folder.
+    const paths = new Map<string, string>()
+    const where = (n: NoteMeta) => {
+      let path = paths.get(n.notebookId)
+      if (path === undefined) paths.set(n.notebookId, (path = folderPathLabel(notebooks, n.notebookId)))
+      return path
+    }
     if (!q) {
       // Nothing typed yet: the notes used most recently, leaving out the one already open.
       return live
@@ -90,7 +97,7 @@ export function Switcher({ notes, notebooks, currentId, onOpen, onCreate, onClos
       if (score != null) out.push({ note, score: score + (note.pinned ? 5 : 0), detail })
     }
     return out.sort((a, b) => b.score - a.score || b.note.updatedAt - a.note.updatedAt).slice(0, LIMIT)
-  }, [notes, names, q, currentId])
+  }, [notes, notebooks, q, currentId])
 
   // The last row offers to start a note with what was typed.
   const rows = hits.length + (q ? 1 : 0)
