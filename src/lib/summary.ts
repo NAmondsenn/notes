@@ -3,6 +3,10 @@ import { loadImage } from '../editor/images'
 import { overlayPictures } from '../ink/export'
 import { overlayOf } from '../ink/extension'
 import { ASSET_PREFIX, assets } from './assets'
+import { serverFetch, syncNow } from './sync'
+import { RunFailure } from './summaryRuns'
+
+const UNREACHABLE = "Couldn't reach the server. Check your connection, or try a smaller note."
 
 /** The most pictures one summary reads (GetFlashed refuses more). */
 export const MAX_PICTURES = 20
@@ -15,6 +19,18 @@ const QUALITY = 0.8
 export interface SummaryPicture {
   mime: 'image/jpeg'
   base64: string
+}
+
+/** What the server keeps for a note (see GET /api/summary). It is not part of the note itself. */
+export interface NoteSummary {
+  noteId: string
+  text: string
+  /** `hashText` of the note's text when the summary was made; a different hash now means it is out of date. */
+  textHash: string
+  at: number
+  /** Pictures the summary looked at, out of `total` in the note. */
+  read: number
+  total: number
 }
 
 export interface PicturesRead {
@@ -40,6 +56,8 @@ export function summaryMessage(status: number, serverMessage: string | undefined
   if (status === 401) return 'Your sign-in to this server has run out. Use Sign in to sync in the sidebar, then try again.'
   if (status === 404) return "Summaries aren't set up on this server."
   const said = typeof serverMessage === 'string' ? serverMessage.trim() : ''
+  // A proxy in front of the server can refuse a big upload with a page of its own, which has no message to read.
+  if (status === 413) return said || 'That note is too big to summarise.'
   // GetFlashed says "Settings"; the key is saved in GetFlashed, not here.
   if (status === 400 && /api key/i.test(said)) return said.replace(/\bSettings\b/, 'GetFlashed Settings')
   return said || 'The summary could not be made. Try again.'
@@ -57,13 +75,16 @@ export function hasPictures(editor: Editor): boolean {
   return found
 }
 
-/** Every picture address in the note: pictures in document order, then handwriting and free pictures. */
+/**
+ * Every picture address in the note: handwriting and free pictures first, because on an annotated
+ * PDF the handwriting is what matters most and must not be the part cut off at the limits, then
+ * the pictures in document order.
+ */
 function sourcesOf(editor: Editor): string[] {
-  const sources: string[] = []
+  const sources = overlayPictures(editor).map((picture) => picture.src)
   editor.state.doc.descendants((node) => {
     if (node.type.name === 'image' && typeof node.attrs.src === 'string' && node.attrs.src) sources.push(node.attrs.src)
   })
-  for (const picture of overlayPictures(editor)) sources.push(picture.src)
   return sources
 }
 
@@ -139,7 +160,10 @@ async function drawOn(canvas: HTMLCanvasElement, src: string, noteId: string): P
   }
 }
 
-/** The note's pictures and handwriting, shrunk and turned into JPEG for the summary. */
+/**
+ * The note's handwriting and pictures, shrunk and turned into JPEG for the summary. The list of
+ * pictures is taken when this is called, before anything is awaited, so the editor may go away after.
+ */
 export async function collectImages(editor: Editor, noteId: string, signal?: AbortSignal): Promise<PicturesRead> {
   const canvas = document.createElement('canvas')
   try {
@@ -148,4 +172,107 @@ export async function collectImages(editor: Editor, noteId: string, signal?: Abo
     canvas.width = 0
     canvas.height = 0
   }
+}
+
+const ROOM = 'folio.summary.'
+
+function isSummary(value: unknown): value is NoteSummary {
+  const v = value as Partial<NoteSummary> | null
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    typeof v.noteId === 'string' &&
+    typeof v.text === 'string' &&
+    typeof v.textHash === 'string' &&
+    Number.isFinite(v.at) &&
+    Number.isInteger(v.read) &&
+    Number.isInteger(v.total)
+  )
+}
+
+/** The last summary read for a note, kept on this device so it can be read offline. */
+export function cachedSummary(noteId: string): NoteSummary | null {
+  try {
+    const raw = localStorage.getItem(ROOM + noteId)
+    const value: unknown = raw ? JSON.parse(raw) : null
+    return isSummary(value) && value.noteId === noteId ? value : null
+  } catch {
+    return null
+  }
+}
+
+function keepSummary(noteId: string, summary: NoteSummary | null) {
+  try {
+    if (summary) localStorage.setItem(ROOM + noteId, JSON.stringify(summary))
+    else localStorage.removeItem(ROOM + noteId)
+  } catch {
+    // Private windows may refuse writes; the summary is simply read again next time.
+  }
+}
+
+/**
+ * Asks the server for a note's summary and keeps what it says on this device. Gives the summary,
+ * null when the server has none, or undefined when it couldn't be asked (offline, signed out), in
+ * which case whatever was kept stays.
+ */
+export async function loadSummary(noteId: string, signal?: AbortSignal): Promise<NoteSummary | null | undefined> {
+  try {
+    const res = await serverFetch(`/summary?note=${encodeURIComponent(noteId)}`, { signal })
+    if (!res) return undefined
+    if (res.status === 404) {
+      keepSummary(noteId, null)
+      return null
+    }
+    if (!res.ok) return undefined
+    const value: unknown = await res.json()
+    if (!isSummary(value) || value.noteId !== noteId) return undefined
+    keepSummary(noteId, value)
+    return value
+  } catch {
+    return undefined
+  }
+}
+
+/** What goes to the server: the note as it was saved, and the pictures taken from it. */
+export interface SummaryRequest {
+  noteId: string
+  title: string
+  text: string
+  images: SummaryPicture[]
+  read: number
+  total: number
+}
+
+/**
+ * Makes the summary and returns what the server stored. The server keeps it, so failing leaves any
+ * earlier summary as it was. The failures it throws are in words meant to be shown.
+ */
+export async function requestSummary(request: SummaryRequest, signal: AbortSignal): Promise<NoteSummary> {
+  const query = new URLSearchParams({
+    note: request.noteId,
+    hash: hashText(request.text),
+    read: String(request.read),
+    total: String(request.total),
+  })
+  let res: Response | null
+  try {
+    res = await serverFetch(`/summary?${query}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: request.title, text: request.text, images: request.images }),
+      signal,
+    })
+  } catch (err) {
+    if (signal.aborted) throw err
+    throw new RunFailure(UNREACHABLE)
+  }
+  if (!res) throw new RunFailure('Sign in to sync to make summaries.')
+  const data = (await res.json().catch(() => null)) as { error?: string } | null
+  // A redirect to some other sign-in page (kept manual by serverFetch) is also a sign-in problem.
+  const status = res.type === 'opaqueredirect' ? 401 : res.status
+  if (status === 401) void syncNow()
+  if (!res.ok || status === 401) throw new RunFailure(summaryMessage(status, data?.error))
+  if (!isSummary(data) || !data.text.trim()) throw new RunFailure('The summary came back empty. Try again.')
+  keepSummary(request.noteId, data)
+  return data
 }

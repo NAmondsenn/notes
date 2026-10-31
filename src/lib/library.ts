@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { JSONContent } from '@tiptap/core'
 import { store } from './db'
 import { canMoveFolder, subtreeIds } from './folders'
-import type { NoteMeta, NoteSummary, Notebook } from './types'
+import type { NoteMeta, Notebook } from './types'
 import { htmlToText, uid } from './util'
 import { WELCOME_HTML, WELCOME_TITLE } from './welcome'
 
@@ -46,8 +46,6 @@ export interface Library extends State {
   saveContent(id: string, content: JSONContent, text: string): Promise<void>
   /** The note as it is now, which a render may not show yet. */
   getNote(id: string): NoteMeta | undefined
-  /** Keeps or (with null) removes a note's summary. It is not an edit, so `updatedAt` stays. */
-  setSummary(id: string, summary: NoteSummary | null): void
   duplicateNote(id: string): Promise<NoteMeta | null>
   trashNote(id: string): void
   restoreNote(id: string): void
@@ -244,16 +242,6 @@ export function useLibrary(onError: (message: string) => void): Library {
       },
 
       getNote: findNote,
-
-      setSummary(id: string, summary: NoteSummary | null) {
-        const current = findNote(id)
-        if (!current) return
-        const next = { ...current }
-        if (summary) next.summary = summary
-        else delete next.summary
-        setNote(next)
-        guard(store.putNote(next))
-      },
 
       async duplicateNote(id: string) {
         const current = findNote(id)

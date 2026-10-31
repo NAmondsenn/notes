@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { Editor } from '@tiptap/core'
 import { X } from 'lucide-react'
 import type { Library } from '../lib/library'
-import { serverFetch, syncNow, useSyncState } from '../lib/sync'
-import { collectImages, hasPictures, hashText, summaryMessage } from '../lib/summary'
+import { useSyncState } from '../lib/sync'
+import { cachedSummary, collectImages, hasPictures, hashText, loadSummary, requestSummary } from '../lib/summary'
+import type { NoteSummary } from '../lib/summary'
+import { RunFailure, getRunState, startRun, subscribe } from '../lib/summaryRuns'
 import type { NoteMeta } from '../lib/types'
 import { formatDateTime, useLatest } from '../lib/util'
-
-const UNREACHABLE = "Couldn't reach the server. Check your connection, or try a smaller note."
 
 function useOnline(): boolean {
   return useSyncExternalStore(
@@ -24,71 +24,64 @@ function useOnline(): boolean {
 }
 
 export interface SummaryRun {
-  /** What is happening now, or null when idle. */
+  /** What is happening to this note's summary now, or null when idle. */
   step: string | null
   error: string | null
+  /** Bumps whenever a run ends, so the panel reads the stored summary again. */
+  finished: number
   start: () => void
 }
 
 /**
- * Makes a note's summary: one request at a time, cancelled (and nothing saved) when the note is left.
- * It lives with the note rather than the panel, so closing the panel doesn't lose a reply on its way.
+ * Starts and follows this note's summary. The request itself lives in `summaryRuns`, not here, so
+ * leaving the note or a remount from another device doesn't cancel it, and coming back finds it.
  */
 export function useSummaryRun(noteId: string, editor: Editor | null, flush: () => Promise<void>, lib: Library): SummaryRun {
-  const [step, setStep] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const running = useRef<AbortController | null>(null)
+  const { active, failed, finished } = useSyncExternalStore(subscribe, getRunState)
+  const [refused, setRefused] = useState<string | null>(null)
   const libRef = useLatest(lib)
 
-  useEffect(() => () => running.current?.abort(), [])
+  // The refusal is about whatever was running; once that ends, it no longer applies.
+  useEffect(() => setRefused(null), [finished])
 
-  const start = useCallback(async () => {
-    if (running.current || !editor || editor.isDestroyed) return
-    const controller = new AbortController()
-    running.current = controller
-    setError(null)
-    setStep('Reading pictures…')
-    try {
+  const start = useCallback(() => {
+    if (!editor || editor.isDestroyed) return
+    setRefused(null)
+    const outcome = startRun(noteId, 'Reading pictures…', async (setStep, signal) => {
+      // The pictures are listed now, while the editor is certainly alive.
+      const collecting = collectImages(editor, noteId, signal)
+      collecting.catch(() => {})
       // What is sent has to be what is saved, or the hash would mark a fresh summary Out of date.
       await flush()
       const sent = libRef.current.getNote(noteId)
-      if (!sent) return
-      const { images, read, total } = await collectImages(editor, noteId, controller.signal)
+      if (!sent) throw new RunFailure('This note is no longer here.')
+      const { images, read, total } = await collecting
       setStep('Summarising…')
-      const res = await serverFetch('/summary', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: sent.title, text: sent.text, images }),
-        signal: controller.signal,
-      })
-      if (!res) {
-        setError('Sign in to sync to make summaries.')
-        return
-      }
-      const data = (await res.json().catch(() => null)) as { text?: unknown; error?: string } | null
-      // A redirect to some other sign-in page (kept manual by serverFetch) is also a sign-in problem.
-      const status = res.type === 'opaqueredirect' ? 401 : res.status
-      if (status === 401) void syncNow()
-      if (!res.ok || status === 401) {
-        setError(summaryMessage(status, data?.error))
-        return
-      }
-      const text = typeof data?.text === 'string' ? data.text.trim() : ''
-      if (!text) {
-        setError('The summary came back empty. Try again.')
-        return
-      }
-      // Saved even if the note has changed meanwhile: the hash is of the text that was sent, so it shows Out of date.
-      libRef.current.setSummary(noteId, { text, textHash: hashText(sent.text), at: Date.now(), read, total })
-    } catch {
-      if (!controller.signal.aborted) setError(UNREACHABLE)
-    } finally {
-      if (running.current === controller) running.current = null
-      if (!controller.signal.aborted) setStep(null)
-    }
+      await requestSummary({ noteId, title: sent.title, text: sent.text, images, read, total }, signal)
+    })
+    if (outcome === 'busy') setRefused('A summary is already being made.')
   }, [editor, flush, libRef, noteId])
 
-  return { step, error, start: () => void start() }
+  return {
+    step: active?.noteId === noteId ? active.step : null,
+    error: refused ?? (failed?.noteId === noteId ? failed.error : null),
+    finished,
+    start,
+  }
+}
+
+/** The note's stored summary: what was kept here at once, then what the server has, now and after every run. */
+function useStoredSummary(noteId: string, finished: number): NoteSummary | null {
+  const [summary, setSummary] = useState(() => cachedSummary(noteId))
+  useEffect(() => {
+    const controller = new AbortController()
+    setSummary(cachedSummary(noteId))
+    void loadSummary(noteId, controller.signal).then((found) => {
+      if (found !== undefined && !controller.signal.aborted) setSummary(found)
+    })
+    return () => controller.abort()
+  }, [noteId, finished])
+  return summary
 }
 
 /** Why the button is off, or null when it can be pressed. */
@@ -113,7 +106,7 @@ export function SummaryPanel({
 }) {
   const sync = useSyncState()
   const online = useOnline()
-  const { summary } = note
+  const summary = useStoredSummary(note.id, run.finished)
   const outOfDate = summary != null && hashText(note.text) !== summary.textHash
   const reason = whyNot(note, editor, sync, online)
 

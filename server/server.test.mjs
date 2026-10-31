@@ -353,6 +353,9 @@ const answer = (status, body) => (req, res) => {
   res.end(JSON.stringify(body))
 }
 
+/** A valid query for POST /api/summary: the note, the hash of its text, and the pictures read and in the note. */
+const QUERY = 'note=n1&hash=abcd1234&read=0&total=0'
+
 /** A lone Notes server for the summary route. `env` can set or remove FLASHCARDS_URL and the rest. */
 async function startNotes(env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-summary-test-'))
@@ -381,10 +384,10 @@ async function startNotes(env = {}) {
   ).token
 
   /** Posts with node:http so a big body is sent as one Buffer; returns { status, json } or { error }. */
-  function post(body, { signedIn = true, type = 'application/json' } = {}) {
+  function post(body, { signedIn = true, type = 'application/json', query = QUERY } = {}) {
     return new Promise((resolve) => {
       const req = http.request(
-        `${base}/api/summary`,
+        `${base}/api/summary?${query}`,
         { method: 'POST', headers: { 'Content-Type': type, 'Content-Length': body.length, ...(signedIn ? { Authorization: `Bearer ${token}` } : {}) } },
         async (res) => {
           const chunks = []
@@ -402,6 +405,22 @@ async function startNotes(env = {}) {
     })
   }
 
+  /** GET /api/summary?note=...; returns { status, json }. */
+  async function get(note, { signedIn = true } = {}) {
+    const res = await fetch(`${base}/api/summary?note=${encodeURIComponent(note)}`, { headers: signedIn ? { Authorization: `Bearer ${token}` } : {} })
+    return { status: res.status, json: await res.json().catch(() => null) }
+  }
+
+  /** POST /api/sync with these changes, as one device. */
+  async function sync(changes) {
+    const res = await fetch(`${base}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ since: 0, device: DEVICE, changes }),
+    })
+    return { status: res.status, json: await res.json() }
+  }
+
   const rss = () => {
     const status = fs.readFileSync(`/proc/${child.pid}/status`, 'utf8')
     const kb = (name) => Number(new RegExp(`^${name}:\\s+(\\d+) kB`, 'm').exec(status)[1])
@@ -412,6 +431,9 @@ async function startNotes(env = {}) {
     base,
     token,
     post,
+    get,
+    sync,
+    summaries: path.join(dir, 'notes', 'summaries'),
     rss,
     pid: child.pid,
     output: () => output,
@@ -458,7 +480,7 @@ test("summary: not set up gets 404, with no FLASHCARDS_URL or with no TIDAL_SYNC
   }
 })
 
-test('summary: the same bytes go upstream with the key, and the status and JSON come back unchanged', async () => {
+test('summary: the same bytes go upstream with the key, and errors come back unchanged', async () => {
   const gf = await startFakeGetFlashed((req, res, body) => {
     const sent = JSON.parse(body)
     if (sent.title === 'bad') return answer(400, { error: 'Nothing to summarise.' })(req, res)
@@ -470,7 +492,8 @@ test('summary: the same bytes go upstream with the key, and the status and JSON 
   try {
     const body = summaryBody({ images: [{ mime: 'image/png', base64: 'AAAA' }] })
     const ok = await notes.post(body)
-    assert.deepEqual([ok.status, ok.json], [200, { text: 'A short summary.' }])
+    assert.equal(ok.status, 200)
+    assert.equal(ok.json.text, 'A short summary.')
     const call = gf.seen[0]
     assert.equal(call.method, 'POST')
     assert.equal(call.url, '/internal/ai/summary')
@@ -507,7 +530,7 @@ test('summary: over 10 MB gets 413 and the slot is freed', async () => {
   const notes = await startNotes({ FLASHCARDS_URL: gf.url })
   try {
     // A real fetch with a stated length: the answer is a readable 413 with a message.
-    const res = await fetch(`${notes.base}/api/summary`, {
+    const res = await fetch(`${notes.base}/api/summary?${QUERY}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${notes.token}` },
       body: bigSummaryBody(10 * MB + 1024),
@@ -528,7 +551,7 @@ test('summary: over 10 MB gets 413 and the slot is freed', async () => {
       },
     })
     await assert.rejects(
-      fetch(`${notes.base}/api/summary`, {
+      fetch(`${notes.base}/api/summary?${QUERY}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${notes.token}` },
         body: chunked,
@@ -626,7 +649,7 @@ test('summary: a browser disconnect aborts the upstream call and frees the slot'
   const notes = await startNotes({ FLASHCARDS_URL: gf.url })
   try {
     const body = summaryBody()
-    const req = http.request(`${notes.base}/api/summary`, {
+    const req = http.request(`${notes.base}/api/summary?${QUERY}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Content-Length': body.length, Authorization: `Bearer ${notes.token}` },
     })
@@ -642,7 +665,7 @@ test('summary: a browser disconnect aborts the upstream call and frees the slot'
     assert.equal(next.status, 200)
 
     // A browser that goes away halfway through the upload frees the slot too.
-    const partial = http.request(`${notes.base}/api/summary`, {
+    const partial = http.request(`${notes.base}/api/summary?${QUERY}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Content-Length': 5000, Authorization: `Bearer ${notes.token}` },
     })
@@ -773,7 +796,7 @@ test('summary: a stalled upload frees the slot at its own deadline', async () =>
     // Declares 10 MB, sends 9 bytes, then holds the connection open.
     const started = Date.now()
     socket.write(
-      `POST /api/summary HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: ${10 * MB - 4096}\r\nAuthorization: Bearer ${notes.token}\r\n\r\n{"title":`,
+      `POST /api/summary?${QUERY} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: ${10 * MB - 4096}\r\nAuthorization: Bearer ${notes.token}\r\n\r\n{"title":`,
     )
     await sleep(300)
     assert.equal((await notes.post(summaryBody())).status, 429, 'the stalled upload holds the slot')
@@ -819,6 +842,212 @@ test('summary: a reply over 1 MB is cut off and gets 502', async () => {
     const ok = await notes.post(summaryBody({ title: 'small' }))
     assert.equal(ok.status, 200, 'a reply just under the cap passes, and the slot was freed')
     assert.equal(ok.json.text.length, 1_000_000)
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+/* ---------- Where summaries are kept (GET /api/summary and the files behind it) ---------- */
+
+const noteChange = (id, extra = {}, deleted = false) => ({
+  kind: 'note',
+  id,
+  updatedAt: T,
+  deleted,
+  data: deleted ? null : { meta: { id, notebookId: 'x', title: 't', text: '', createdAt: T, updatedAt: T, trashedAt: null, ...extra }, content: '' },
+})
+const queryFor = (note, extra = '') => `note=${encodeURIComponent(note)}&hash=abcd1234&read=2&total=5${extra}`
+
+test('summary: GET signed out gets 401, and a note with none gets 404', async () => {
+  const notes = await startNotes()
+  try {
+    assert.equal((await notes.get('n1', { signedIn: false })).status, 401)
+    const none = await notes.get('n1')
+    assert.equal(none.status, 404)
+    assert.equal((await notes.get('')).status, 400)
+    assert.equal((await notes.get('x'.repeat(201))).status, 400)
+  } finally {
+    await notes.stop()
+  }
+})
+
+test('summary: POST writes the file, returns what it wrote, and GET reads it back', async () => {
+  const gf = await startFakeGetFlashed(answer(200, { text: '  First summary.\n' }))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    assert.equal(fs.statSync(notes.summaries).mode & 0o777, 0o700, 'the folder is private')
+    const before = Date.now()
+    const res = await notes.post(summaryBody(), { query: queryFor('n1') })
+    assert.equal(res.status, 200)
+    assert.deepEqual(Object.keys(res.json), ['noteId', 'text', 'textHash', 'at', 'read', 'total'])
+    assert.deepEqual({ ...res.json, at: 0 }, { noteId: 'n1', text: 'First summary.', textHash: 'abcd1234', at: 0, read: 2, total: 5 })
+    assert.ok(res.json.at >= before && res.json.at <= Date.now())
+
+    const [name] = fs.readdirSync(notes.summaries)
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(notes.summaries, name), 'utf8')), res.json)
+    assert.equal(fs.statSync(path.join(notes.summaries, name)).mode & 0o777, 0o600)
+    const read = await notes.get('n1')
+    assert.deepEqual([read.status, read.json], [200, res.json])
+    assert.equal((await notes.get('n2')).status, 404, 'another note has none')
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: a second summary for the same note replaces the first, and another note gets its own file', async () => {
+  let n = 0
+  const gf = await startFakeGetFlashed((req, res) => answer(200, { text: `Summary ${++n}.` })(req, res))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    await notes.post(summaryBody(), { query: queryFor('n1') })
+    await notes.post(summaryBody(), { query: queryFor('n1') })
+    await notes.post(summaryBody(), { query: queryFor('n2') })
+    assert.equal(fs.readdirSync(notes.summaries).length, 2)
+    assert.equal((await notes.get('n1')).json.text, 'Summary 2.')
+    assert.equal((await notes.get('n2')).json.text, 'Summary 3.')
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: file names are hashes, never the note id', async () => {
+  const gf = await startFakeGetFlashed(answer(200, { text: 'x' }))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const id = 'my-private-note-id/../../etc'
+    assert.equal((await notes.post(summaryBody(), { query: queryFor(id) })).status, 200)
+    const names = fs.readdirSync(notes.summaries)
+    assert.equal(names.length, 1)
+    assert.match(names[0], /^[0-9a-f]{40}\.json$/)
+    assert.ok(!names[0].includes('private') && !names[0].includes('etc'))
+    assert.equal((await notes.get(id)).json.noteId, id)
+    assert.ok(!fs.existsSync(path.join(notes.summaries, '..', '..', 'etc')))
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: a failed request writes nothing, and an older summary survives it', async () => {
+  const replies = [
+    answer(200, { text: 'The good one.' }),
+    answer(500, { error: 'The provider failed.' }),
+    answer(429, { error: 'Limit reached.' }),
+    answer(401, { error: 'Not authorised' }),
+    (req, res) => res.end('this is not JSON'),
+    answer(200, { text: '   ' }),
+    answer(200, { nope: true }),
+    answer(200, { text: 'Now a different note fails.' }),
+  ]
+  const gf = await startFakeGetFlashed((req, res, body, entry) => replies[gf.seen.indexOf(entry)](req, res))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const first = await notes.post(summaryBody(), { query: queryFor('n1') })
+    assert.equal(first.status, 200)
+    for (const status of [500, 429, 502, 502, 502, 502]) {
+      const res = await notes.post(summaryBody(), { query: queryFor('n1', '&x=1') })
+      assert.equal(res.status, status)
+      assert.ok(!('text' in (res.json ?? {})), 'no summary in a failed reply')
+      assert.deepEqual((await notes.get('n1')).json, first.json, `the old summary is kept after a ${status}`)
+    }
+    assert.deepEqual(fs.readdirSync(notes.summaries).length, 1, 'no leftover files')
+    // A note that never had one still has none after a failure.
+    assert.equal(gf.seen.length, 7)
+    gf.seen.length = 0
+    replies.splice(0, replies.length, answer(500, { error: 'x' }))
+    assert.equal((await notes.post(summaryBody(), { query: queryFor('n9') })).status, 500)
+    assert.equal((await notes.get('n9')).status, 404)
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: a bad query gets 400 before the body is read', async () => {
+  const gf = await startFakeGetFlashed(answer(200, { text: 'x' }))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const good = { note: 'n1', hash: 'abcd1234', read: '1', total: '2' }
+    const bad = [
+      { note: '' },
+      { note: null },
+      { note: 'n'.repeat(201) },
+      { hash: null },
+      { hash: '' },
+      { hash: 'a b' },
+      { hash: 'a'.repeat(65) },
+      { read: null },
+      { read: '-1' },
+      { read: '1.5' },
+      { read: 'x' },
+      { read: '1e3' },
+      { total: null },
+      { total: '-2' },
+      { total: 'x' },
+      { read: '3', total: '2' },
+    ]
+    for (const change of bad) {
+      const params = new URLSearchParams()
+      for (const [k, v] of Object.entries({ ...good, ...change })) if (v !== null) params.set(k, v)
+      // The head promises 5000 bytes and none follow: the answer comes without waiting for them.
+      const head = `POST /api/summary?${params} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 5000\r\nAuthorization: Bearer ${notes.token}\r\n`
+      assert.equal(await rawRequest(notes.base, head, [], { wait: 150 }), 400, JSON.stringify(change))
+    }
+    // The longest allowed note id still works.
+    assert.equal((await notes.post(summaryBody(), { query: queryFor('n'.repeat(200)) })).status, 200)
+    assert.equal(gf.seen.length, 1, 'only the valid request reached GetFlashed')
+    assert.equal((await notes.post(summaryBody(), { query: 'note=n1' })).status, 400)
+    assert.equal(fs.readdirSync(notes.summaries).length, 1)
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test("summary: deleting a note removes its summary; trashing it doesn't", async () => {
+  const gf = await startFakeGetFlashed(answer(200, { text: 'Kept for now.' }))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    assert.equal((await notes.sync([noteChange('keep'), noteChange('gone')])).json.accepted.length, 2)
+    for (const id of ['keep', 'gone']) assert.equal((await notes.post(summaryBody(), { query: queryFor(id) })).status, 200)
+    assert.equal(fs.readdirSync(notes.summaries).length, 2)
+
+    // Moved to the Trash: still a note, so the summary stays.
+    const trashed = noteChange('gone', { trashedAt: T + 1 })
+    assert.equal((await notes.sync([{ ...trashed, updatedAt: T + 1 }])).json.accepted.length, 1)
+    assert.equal((await notes.get('gone')).status, 200)
+
+    // Deleted for good: the tombstone takes the summary with it, and not the other note's.
+    assert.equal((await notes.sync([{ ...noteChange('gone', {}, true), updatedAt: T + 2 }])).json.accepted.length, 1)
+    assert.equal((await notes.get('gone')).status, 404)
+    assert.equal((await notes.get('keep')).status, 200)
+    assert.equal(fs.readdirSync(notes.summaries).length, 1)
+
+    // A summary that finishes after its note was deleted leaves nothing behind.
+    assert.equal((await notes.post(summaryBody(), { query: queryFor('gone') })).status, 200)
+    assert.equal((await notes.get('gone')).status, 404)
+    assert.equal(fs.readdirSync(notes.summaries).length, 1)
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: a summary is not a sync change', async () => {
+  const gf = await startFakeGetFlashed(answer(200, { text: 'Only in its own file.' }))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    await notes.sync([noteChange('n1')])
+    const reply = (await notes.sync([])).json
+    const before = JSON.stringify(reply.changes)
+    await notes.post(summaryBody(), { query: queryFor('n1') })
+    const after = (await notes.sync([])).json
+    assert.equal(JSON.stringify(after.changes), before, 'the note record is unchanged')
+    assert.equal(after.seq, reply.seq, 'and nothing was added to the sync log')
+    assert.ok(!JSON.stringify(after).includes('Only in its own file'))
   } finally {
     await notes.stop()
     await gf.close()

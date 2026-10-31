@@ -13,17 +13,6 @@ export interface Notebook {
   updatedAt: number
 }
 
-/** An AI summary of a note, kept with the note and synced with it. */
-export interface NoteSummary {
-  text: string
-  /** `hashText` of the note's text when the summary was made; a different hash now means it is out of date. */
-  textHash: string
-  at: number
-  /** Pictures the summary looked at, out of `total` in the note. */
-  read: number
-  total: number
-}
-
 /** Everything about a note except its body, so the sidebar can load fast. */
 export interface NoteMeta {
   id: string
@@ -37,8 +26,6 @@ export interface NoteMeta {
   tags?: string[]
   /** Ruling printed on the page, for handwriting. Plain when not set. */
   paper?: Paper
-  /** Never printed or exported. Saving it does not change `updatedAt`. */
-  summary?: NoteSummary
   /** Plain-text copy of the body, used for search and word counts. */
   text: string
   createdAt: number

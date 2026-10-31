@@ -1,5 +1,44 @@
-import { describe, expect, test } from 'vitest'
-import { MAX_PICTURES, MAX_REQUEST_CHARS, hashText, readPictures, summaryMessage } from './summary'
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+
+const sync = vi.hoisted(() => ({ serverFetch: vi.fn(), syncNow: vi.fn() }))
+vi.mock('./sync', () => sync)
+// The picture helpers are stood in for, so the order and the limits can be seen without a real canvas.
+const pictures = vi.hoisted(() => ({ ink: [] as { src: string }[], loaded: [] as string[] }))
+vi.mock('../ink/export', () => ({ overlayPictures: () => pictures.ink }))
+vi.mock('../ink/extension', () => ({ overlayOf: () => pictures.ink }))
+vi.mock('../editor/images', () => ({
+  loadImage: async (src: string) => {
+    pictures.loaded.push(src)
+    return { naturalWidth: 3000, naturalHeight: 1000, src }
+  },
+}))
+
+import {
+  MAX_PICTURES,
+  MAX_REQUEST_CHARS,
+  cachedSummary,
+  collectImages,
+  hashText,
+  loadSummary,
+  readPictures,
+  requestSummary,
+  summaryMessage,
+} from './summary'
+import type { NoteSummary } from './summary'
+import { RunFailure } from './summaryRuns'
+
+const stored = (extra: Partial<NoteSummary> = {}): NoteSummary => ({ noteId: 'n1', text: 'Cells divide.', textHash: 'abcd1234', at: 5, read: 1, total: 2, ...extra })
+const reply = (status: number, body: unknown) => ({ ok: status < 400, status, type: 'basic', json: async () => body }) as Response
+
+beforeEach(() => {
+  localStorage.clear()
+  sync.serverFetch.mockReset()
+  sync.syncNow.mockReset()
+  pictures.ink = []
+  pictures.loaded = []
+})
+afterEach(() => vi.restoreAllMocks())
 
 describe('hashText', () => {
   test('hash changes with text', () => {
@@ -101,8 +140,134 @@ describe('summaryMessage', () => {
   test('another 400 shows its message', () => {
     expect(summaryMessage(400, 'Nothing to summarise.')).toBe('Nothing to summarise.')
   })
+  test('413 with no JSON body from a proxy still says the note is too big', () => {
+    expect(summaryMessage(413, undefined)).toBe('That note is too big to summarise.')
+    expect(summaryMessage(413, '  ')).toBe('That note is too big to summarise.')
+  })
   test('a reply with no message still says something', () => {
     expect(summaryMessage(502, '')).toMatch(/\S/)
     expect(summaryMessage(500, undefined)).toMatch(/\S/)
+  })
+})
+
+describe('collectImages', () => {
+  /** A note with these picture sources in it, and a canvas that records which picture was drawn last. */
+  function setup(noteSources: string[]) {
+    let drawn = ''
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => ({
+      fillRect() {},
+      drawImage(img: { src: string }) {
+        drawn = img.src
+      },
+    })) as never)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => `data:image/jpeg;base64,${drawn}`)
+    const editor = {
+      state: {
+        doc: {
+          descendants(visit: (node: { type: { name: string }; attrs: { src: string } }) => boolean | void) {
+            for (const src of noteSources) visit({ type: { name: 'image' }, attrs: { src } })
+          },
+        },
+      },
+    }
+    return editor as never
+  }
+
+  test('handwriting comes before the note pictures, so a limit cuts pictures first', async () => {
+    pictures.ink = [{ src: 'data:ink-1' }, { src: 'data:ink-2' }]
+    const editor = setup(Array.from({ length: 30 }, (_v, i) => `data:page-${i}`))
+    const out = await collectImages(editor, 'n1')
+    expect(out.images.map((i) => i.base64).slice(0, 4)).toEqual(['data:ink-1', 'data:ink-2', 'data:page-0', 'data:page-1'])
+    expect(out.read).toBe(MAX_PICTURES)
+    expect(out.total).toBe(32)
+    expect(pictures.loaded).toHaveLength(MAX_PICTURES)
+  })
+
+  test('a picture from another website is not fetched, and counts as unread', async () => {
+    const editor = setup(['https://example.test/a.png', 'data:page-0'])
+    const out = await collectImages(editor, 'n1')
+    expect(out.images.map((i) => i.base64)).toEqual(['data:page-0'])
+    expect(out).toMatchObject({ read: 1, total: 2 })
+    expect(pictures.loaded).toEqual(['data:page-0'])
+  })
+
+  test('lists the pictures at once, so the editor can go away while it draws', async () => {
+    const editor = setup(['data:page-0', 'data:page-1']) as { state: unknown }
+    const run = collectImages(editor as never, 'n1')
+    ;(editor as { state: unknown }).state = null
+    expect((await run).read).toBe(2)
+  })
+})
+
+describe('the stored summary', () => {
+  test('requestSummary asks for a hash of the text it sends, keeps and returns what the server stored', async () => {
+    sync.serverFetch.mockResolvedValue(reply(200, stored()))
+    const got = await requestSummary({ noteId: 'n1', title: 'Cells', text: 'Cells divide.', images: [], read: 1, total: 2 }, new AbortController().signal)
+    expect(got).toEqual(stored())
+    const [path, init] = sync.serverFetch.mock.calls[0]
+    const url = new URL(path, 'http://x')
+    expect(url.pathname).toBe('/summary')
+    expect(Object.fromEntries(url.searchParams)).toEqual({ note: 'n1', hash: hashText('Cells divide.'), read: '1', total: '2' })
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body)).toEqual({ title: 'Cells', text: 'Cells divide.', images: [] })
+    expect(cachedSummary('n1')).toEqual(stored())
+  })
+
+  test('a failed request throws words for him and keeps the older summary', async () => {
+    localStorage.setItem('folio.summary.n1', JSON.stringify(stored({ text: 'Older.' })))
+    const ask = () => requestSummary({ noteId: 'n1', title: 't', text: 'x', images: [], read: 0, total: 0 }, new AbortController().signal)
+    sync.serverFetch.mockResolvedValue(reply(502, { error: 'GetFlashed can’t be reached right now.' }))
+    await expect(ask()).rejects.toThrow(new RunFailure('GetFlashed can’t be reached right now.'))
+    sync.serverFetch.mockResolvedValue(reply(401, { error: 'Sign in first.' }))
+    await expect(ask()).rejects.toThrow(/sign-in/)
+    expect(sync.syncNow).toHaveBeenCalledTimes(1)
+    sync.serverFetch.mockResolvedValue({ ok: false, status: 413, type: 'basic', json: async () => Promise.reject(new Error('html')) })
+    await expect(ask()).rejects.toThrow('That note is too big to summarise.')
+    sync.serverFetch.mockRejectedValue(new TypeError('Failed to fetch'))
+    await expect(ask()).rejects.toThrow(/Couldn't reach the server/)
+    sync.serverFetch.mockResolvedValue(null)
+    await expect(ask()).rejects.toThrow(/Sign in to sync/)
+    expect(cachedSummary('n1')?.text).toBe('Older.')
+  })
+
+  test('loadSummary keeps what the server has for offline viewing, and forgets what it says is gone', async () => {
+    sync.serverFetch.mockResolvedValue(reply(200, stored()))
+    expect(await loadSummary('n1')).toEqual(stored())
+    expect(cachedSummary('n1')).toEqual(stored())
+    expect(sync.serverFetch.mock.calls[0][0]).toBe('/summary?note=n1')
+
+    // Offline, signed out or an error: undefined, and the kept copy stays.
+    sync.serverFetch.mockRejectedValue(new TypeError('Failed to fetch'))
+    expect(await loadSummary('n1')).toBeUndefined()
+    sync.serverFetch.mockResolvedValue(null)
+    expect(await loadSummary('n1')).toBeUndefined()
+    sync.serverFetch.mockResolvedValue(reply(401, { error: 'Sign in first.' }))
+    expect(await loadSummary('n1')).toBeUndefined()
+    sync.serverFetch.mockResolvedValue(reply(200, { nonsense: true }))
+    expect(await loadSummary('n1')).toBeUndefined()
+    expect(cachedSummary('n1')).toEqual(stored())
+
+    sync.serverFetch.mockResolvedValue(reply(404, { error: 'No summary for this note.' }))
+    expect(await loadSummary('n1')).toBeNull()
+    expect(cachedSummary('n1')).toBeNull()
+  })
+
+  test('unreadable or refusing storage is fine', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    expect(cachedSummary('n1')).toBeNull()
+    sync.serverFetch.mockResolvedValue(reply(200, stored()))
+    expect(await loadSummary('n1')).toEqual(stored())
+  })
+
+  test('a kept copy for another note, or a damaged one, is ignored', () => {
+    localStorage.setItem('folio.summary.n1', JSON.stringify(stored({ noteId: 'n2' })))
+    expect(cachedSummary('n1')).toBeNull()
+    localStorage.setItem('folio.summary.n1', '{not json')
+    expect(cachedSummary('n1')).toBeNull()
   })
 })

@@ -14,7 +14,7 @@
  *   HOST            address to listen on        (default: 0.0.0.0)
  *   TIDAL_URL       Tidal's address, e.g. http://127.0.0.1:8790 (optional)
  *   TIDAL_SYNC_KEY  the key Tidal was given; with TIDAL_URL, notebooks stay in step with Tidal's subjects
- *   FLASHCARDS_URL  GetFlashed's address, e.g. http://127.0.0.1:3000 (optional); with TIDAL_SYNC_KEY, notes can be summarised
+ *   FLASHCARDS_URL  GetFlashed's address, e.g. http://127.0.0.1:3000 (optional); with TIDAL_SYNC_KEY, notes can be summarised, and each summary is kept as a file in NOTES_DATA/summaries
  *   FLASHCARDS_TIMEOUT_MS  how long to wait for a summary (default: 100000, a little over GetFlashed's own 90 seconds)
  *   FLASHCARDS_UPLOAD_TIMEOUT_MS  how long the browser has to send its summary request (default: 60000)
  */
@@ -105,6 +105,9 @@ const CONTENT_TYPES = {
 const RECORDS = path.join(DATA, 'records')
 // Pictures, one file each, named by the fingerprint of their contents.
 const ASSETS = path.join(DATA, 'assets')
+// Summaries, one file per note. They sit outside the note records on purpose: a summary kept in a
+// note would sync as an edit and could make a conflicted copy.
+const SUMMARIES = path.join(DATA, 'summaries')
 const LOG = path.join(DATA, 'index.jsonl')
 const META = path.join(DATA, 'meta.json')
 
@@ -120,6 +123,7 @@ const sha = (text) => crypto.createHash('sha256').update(text).digest('hex')
 const keyOf = (kind, id) => `${kind}:${id}`
 // Ids come from devices, so they are hashed rather than used as file names.
 const recordFile = (kind, id) => path.join(RECORDS, kind, `${sha(id).slice(0, 40)}.json`)
+const summaryFile = (noteId) => path.join(SUMMARIES, `${sha(noteId).slice(0, 40)}.json`)
 
 /** Write a file so that a crash leaves either the old or the new version, never half of one. */
 async function writeAtomic(file, text) {
@@ -178,6 +182,7 @@ async function rebuildIndexFromRecords() {
 async function openStorage() {
   for (const kind of KINDS) await fsp.mkdir(path.join(RECORDS, kind), { recursive: true, mode: 0o700 })
   await fsp.mkdir(ASSETS, { recursive: true, mode: 0o700 })
+  await fsp.mkdir(SUMMARIES, { recursive: true, mode: 0o700 })
 
   try {
     meta = { ...meta, ...JSON.parse(await fsp.readFile(META, 'utf8')) }
@@ -231,6 +236,8 @@ async function writeRecord(entry, data) {
   await writeAtomic(recordFile(entry.kind, entry.id), JSON.stringify({ ...entry, data }))
   await log.appendFile(JSON.stringify(entry) + '\n')
   remember(entry)
+  // A deleted note's summary goes with it (the Trash keeps it). Best effort: never fails the write.
+  if (entry.kind === 'note' && entry.deleted) await fsp.rm(summaryFile(entry.id), { force: true }).catch(() => {})
 }
 
 /** Requests that change notes run one at a time. */
@@ -534,13 +541,50 @@ function postBytes(url, body, signal) {
   })
 }
 
+const NOTE_ID_MAX = 200
+const COUNT = /^\d{1,9}$/
+
+/** The note id from a query string, or null when it is missing or not 1 to 200 characters. */
+function noteParam(params) {
+  const id = params.get('note')
+  return id && id.length <= NOTE_ID_MAX ? id : null
+}
+
+/** What a summary request says about itself, or null if any part is not valid. */
+function summaryQuery(params) {
+  const noteId = noteParam(params)
+  const textHash = params.get('hash') ?? ''
+  const readText = params.get('read') ?? ''
+  const totalText = params.get('total') ?? ''
+  if (!noteId || !/^[A-Za-z0-9]{1,64}$/.test(textHash) || !COUNT.test(readText) || !COUNT.test(totalText)) return null
+  const read = Number(readText)
+  const total = Number(totalText)
+  return read <= total ? { noteId, textHash, read, total } : null
+}
+
+/** Sends a note's stored summary, or 404 when there is none. */
+async function readSummary(req, res) {
+  const noteId = noteParam(new URL(req.url ?? '/', 'http://notes').searchParams)
+  if (!noteId) return send(res, 400, { error: 'Bad request.' })
+  try {
+    return send(res, 200, await fsp.readFile(summaryFile(noteId), 'utf8'))
+  } catch (err) {
+    if (err.code === 'ENOENT') return send(res, 404, { error: 'No summary for this note.' })
+    throw err
+  }
+}
+
 /**
- * Asks GetFlashed to summarise a note. The body is not parsed here (GetFlashed checks it): the same
- * bytes are read once and sent on, so a 10 MB request costs about one extra copy. Nothing from the
- * request or the reply is ever logged.
+ * Asks GetFlashed to summarise a note and keeps the result in its own file (see SUMMARIES). The body
+ * is not parsed here (GetFlashed checks it): the same bytes are read once and sent on, so a 10 MB
+ * request costs about one extra copy. Only the reply is parsed. Nothing from the request or the
+ * reply is ever logged. A failed request writes nothing, so an older summary survives.
  */
 async function summary(req, res) {
   if (!FLASHCARDS_URL || !TIDAL_SYNC_KEY) return send(res, 404, { error: "Summaries aren't set up on this server." })
+  // Checked before the body is read, so a bad request never has its body buffered.
+  const about = summaryQuery(new URL(req.url ?? '/', 'http://notes').searchParams)
+  if (!about) return send(res, 400, { error: 'Bad request.' })
   // The flag comes before the body is read, so a second caller never has its body buffered.
   if (summaryBusy) return send(res, 429, { error: 'A summary is already being made. Try again in a moment.' })
   summaryBusy = true
@@ -582,12 +626,23 @@ async function summary(req, res) {
     // GetFlashed answers 401 only when the key this server sends is wrong. Passed on as 401, the
     // app would read it as the browser being signed out, so it goes as a bad gateway instead.
     if (reply.status === 401) return send(res, 502, { error: "GetFlashed refused this server's key." })
+    let parsed
     try {
-      JSON.parse(reply.text)
+      parsed = JSON.parse(reply.text)
     } catch {
       return send(res, 502, { error: 'GetFlashed sent a reply this server could not read.' })
     }
-    return send(res, reply.status, reply.text)
+    if (reply.status !== 200) return send(res, reply.status, reply.text)
+    const text = typeof parsed?.text === 'string' ? parsed.text.trim() : ''
+    if (!text) return send(res, 502, { error: 'The summary came back empty. Try again.' })
+    const stored = { noteId: about.noteId, text, textHash: about.textHash, at: Date.now(), read: about.read, total: about.total }
+    // A note deleted while its summary was being made must not leave a file behind.
+    const deleted = () => index.get(keyOf('note', about.noteId))?.deleted === true
+    if (!deleted()) {
+      await writeAtomic(summaryFile(about.noteId), JSON.stringify(stored))
+      if (deleted()) await fsp.rm(summaryFile(about.noteId), { force: true }).catch(() => {})
+    }
+    return send(res, 200, stored)
   } finally {
     clearTimeout(uploadTimer)
     clearTimeout(timer)
@@ -850,9 +905,9 @@ async function api(req, res, route) {
     if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
     return asset(req, res, route.slice('/asset/'.length))
   }
-  if (route === '/summary' && req.method === 'POST') {
+  if (route === '/summary' && (req.method === 'POST' || req.method === 'GET')) {
     if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
-    return summary(req, res)
+    return req.method === 'GET' ? readSummary(req, res) : summary(req, res)
   }
   if (route === '/tidal' && (req.method === 'GET' || req.method === 'POST')) {
     if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
