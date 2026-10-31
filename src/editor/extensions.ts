@@ -1,0 +1,297 @@
+import { Extension, type Editor } from '@tiptap/core'
+import { NodeSelection } from '@tiptap/pm/state'
+import StarterKit from '@tiptap/starter-kit'
+import Underline from '@tiptap/extension-underline'
+import Link from '@tiptap/extension-link'
+import Placeholder from '@tiptap/extension-placeholder'
+import TextAlign from '@tiptap/extension-text-align'
+import Highlight from '@tiptap/extension-highlight'
+import TaskList from '@tiptap/extension-task-list'
+import TaskItem from '@tiptap/extension-task-item'
+import Table from '@tiptap/extension-table'
+import TableRow from '@tiptap/extension-table-row'
+import TableCell from '@tiptap/extension-table-cell'
+import TableHeader from '@tiptap/extension-table-header'
+import Image from '@tiptap/extension-image'
+import TextStyle from '@tiptap/extension-text-style'
+import Color from '@tiptap/extension-color'
+import FontFamily from '@tiptap/extension-font-family'
+import Subscript from '@tiptap/extension-subscript'
+import Superscript from '@tiptap/extension-superscript'
+import { Anchors, NoteDocument } from '../ink/extension'
+import { isDark } from '../lib/color'
+import { Find } from './find'
+import { MathBlock, MathInline } from './math'
+
+declare module '@tiptap/core' {
+  interface Commands<ReturnType> {
+    fontSize: {
+      setFontSize: (size: string) => ReturnType
+      unsetFontSize: () => ReturnType
+    }
+  }
+}
+
+/** Font size as an attribute of the shared text-style mark, e.g. "14pt". */
+const FontSize = Extension.create({
+  name: 'fontSize',
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['textStyle'],
+        attributes: {
+          fontSize: {
+            default: null,
+            parseHTML: (el) => el.style.fontSize || null,
+            renderHTML: (attrs) => (attrs.fontSize ? { style: `font-size: ${attrs.fontSize}` } : {}),
+          },
+        },
+      },
+    ]
+  },
+
+  addCommands() {
+    return {
+      setFontSize:
+        (size) =>
+        ({ chain }) =>
+          chain().setMark('textStyle', { fontSize: size }).run(),
+      unsetFontSize:
+        () =>
+        ({ chain }) =>
+          chain().setMark('textStyle', { fontSize: null }).removeEmptyTextStyle().run(),
+    }
+  },
+})
+
+/** Tab types a tab in ordinary text. Lists and tables keep their own Tab behaviour. */
+const TabKey = Extension.create({
+  name: 'tabKey',
+  priority: 10,
+
+  addKeyboardShortcuts() {
+    const inStructure = () =>
+      this.editor.isActive('listItem') || this.editor.isActive('taskItem') || this.editor.isActive('table')
+    return {
+      Tab: () => {
+        if (inStructure()) return true
+        return this.editor.commands.insertContent('\t')
+      },
+      'Shift-Tab': () => inStructure(),
+    }
+  },
+})
+
+/** Images with an optional width (set by dragging a corner) and a place across the page. */
+const NoteImage = Image.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      width: {
+        default: null,
+        parseHTML: (el) => (el as HTMLElement).style.width || null,
+        renderHTML: (attrs) => (attrs.width ? { style: `width: ${attrs.width}` } : {}),
+      },
+      /** 'center' or 'right'; on the left when not set. */
+      align: {
+        default: null,
+        parseHTML: (el) => {
+          const value = el.getAttribute('data-align')
+          return value === 'center' || value === 'right' ? value : null
+        },
+        renderHTML: (attrs) => (attrs.align ? { 'data-align': attrs.align } : {}),
+      },
+    }
+  },
+})
+
+/** The picture that is selected as a whole, if one is. */
+export function selectedImage(editor: Editor): { align: 'left' | 'center' | 'right' } | null {
+  const { selection } = editor.state
+  if (!(selection instanceof NodeSelection) || selection.node.type.name !== 'image') return null
+  const align = selection.node.attrs.align as string | null
+  return { align: align === 'center' || align === 'right' ? align : 'left' }
+}
+
+/** Font sizes are kept to one decimal place, within what is sensible on a page. */
+export function cleanFontSize(value: number | string): number | null {
+  const n = typeof value === 'number' ? value : Number(String(value).trim().replace(',', '.'))
+  if (!Number.isFinite(n) || n <= 0) return null
+  return Math.min(400, Math.max(1, Math.round(n * 10) / 10))
+}
+
+/** Highlights in any colour. On a dark highlight the text turns light so it stays readable. */
+const NoteHighlight = Highlight.extend({
+  addAttributes() {
+    return {
+      color: {
+        default: null,
+        parseHTML: (el) => el.getAttribute('data-color') || el.style.backgroundColor || null,
+        renderHTML: (attrs) => {
+          if (!attrs.color) return {}
+          const ink = isDark(attrs.color as string) ? '; --mark-ink: #ffffff' : ''
+          return { 'data-color': attrs.color, style: `background-color: ${attrs.color}; color: inherit${ink}` }
+        },
+      },
+    }
+  },
+})
+
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform)
+
+/** Shortcuts beyond the editor's own: text size, clearing formatting, and Ctrl as well as ⌘ on a Mac. */
+const Shortcuts = Extension.create({
+  name: 'shortcuts',
+  // Ahead of the text-alignment keys, so a selected picture gets them first.
+  priority: 150,
+
+  addKeyboardShortcuts() {
+    const resize = (step: 1 | -1) => () => {
+      const now = /^([\d.]+)pt$/.exec((this.editor.getAttributes('textStyle').fontSize as string | null) ?? '')
+      const current = now ? Number(now[1]) : DEFAULT_FONT_SIZE
+      const next =
+        step > 0 ? FONT_SIZES.find((size) => size > current) : [...FONT_SIZES].reverse().find((size) => size < current)
+      return next == null ? true : this.editor.commands.setFontSize(`${next}pt`)
+    }
+    // With a picture selected, the alignment shortcuts move the picture.
+    const alignImage = (align: 'center' | 'right' | null) => () =>
+      selectedImage(this.editor) != null && this.editor.commands.updateAttributes('image', { align })
+    const keys: Record<string, () => boolean> = {
+      'Mod-Shift-.': resize(1),
+      'Mod->': resize(1),
+      'Mod-Shift-,': resize(-1),
+      'Mod-<': resize(-1),
+      'Mod-\\': () => this.editor.commands.unsetAllMarks(),
+      'Mod-Shift-l': alignImage(null),
+      'Mod-Shift-e': alignImage('center'),
+      'Mod-Shift-r': alignImage('right'),
+    }
+    if (IS_MAC) {
+      // People coming from Windows reach for Ctrl; let it work alongside ⌘.
+      keys['Ctrl-b'] = () => this.editor.commands.toggleBold()
+      keys['Ctrl-i'] = () => this.editor.commands.toggleItalic()
+      keys['Ctrl-u'] = () => this.editor.commands.toggleUnderline()
+    }
+    return keys
+  },
+})
+
+export const extensions = [
+  NoteDocument,
+  Anchors,
+  StarterKit.configure({ document: false, heading: { levels: [1, 2, 3] } }),
+  Underline,
+  Link.configure({
+    openOnClick: false,
+    autolink: true,
+    HTMLAttributes: { rel: 'noopener noreferrer', target: '_blank' },
+  }),
+  Placeholder.configure({ placeholder: 'Start writing…' }),
+  TextAlign.configure({ types: ['heading', 'paragraph'] }),
+  NoteHighlight.configure({ multicolor: true }),
+  TaskList,
+  TaskItem.configure({ nested: true }),
+  Table.configure({ resizable: false }),
+  TableRow,
+  TableHeader,
+  TableCell,
+  NoteImage.configure({ allowBase64: true }),
+  TextStyle,
+  Color,
+  FontFamily,
+  FontSize,
+  Subscript,
+  Superscript,
+  TabKey,
+  Shortcuts,
+  Find,
+  MathInline,
+  MathBlock,
+]
+
+export interface FontOption {
+  label: string
+  /** CSS font stack; null means the document default. */
+  css: string | null
+  /** Font name written into exported Word files. */
+  word: string
+}
+
+export const FONTS: FontOption[] = [
+  { label: 'Default', css: null, word: 'Calibri' },
+  { label: 'Inter', css: 'Inter, system-ui, sans-serif', word: 'Inter' },
+  { label: 'Nunito', css: 'Nunito, system-ui, sans-serif', word: 'Nunito' },
+  { label: 'Atkinson Hyperlegible', css: '"Atkinson Hyperlegible", system-ui, sans-serif', word: 'Atkinson Hyperlegible' },
+  { label: 'Arial', css: 'Arial, Helvetica, sans-serif', word: 'Arial' },
+  { label: 'Georgia', css: 'Georgia, "Iowan Old Style", "Times New Roman", serif', word: 'Georgia' },
+  { label: 'Lora', css: 'Lora, Georgia, serif', word: 'Lora' },
+  { label: 'Times New Roman', css: '"Times New Roman", Times, serif', word: 'Times New Roman' },
+  { label: 'Caveat (handwriting)', css: 'Caveat, "Bradley Hand", cursive', word: 'Caveat' },
+  { label: 'JetBrains Mono', css: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace', word: 'JetBrains Mono' },
+  { label: 'Mono', css: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace', word: 'Courier New' },
+]
+
+/** The sizes offered in the menu; any other size, to one decimal place, can be typed in. */
+export const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72]
+export const DEFAULT_FONT_SIZE = 12
+
+/** Text colours: a row of greys, then eight hues in a strong, a deep and a pale shade. */
+export const TEXT_COLORS = [
+  { label: 'Black', value: '#1d1d1b' },
+  { label: 'Dark grey', value: '#4a4945' },
+  { label: 'Grey', value: '#7a7a75' },
+  { label: 'Light grey', value: '#a9a8a2' },
+  { label: 'Silver', value: '#d2d1cb' },
+  { label: 'White', value: '#ffffff' },
+  { label: 'Brown', value: '#8a5a2b' },
+  { label: 'Tan', value: '#b98b5a' },
+
+  { label: 'Red', value: '#d9342b' },
+  { label: 'Orange', value: '#d9730d' },
+  { label: 'Amber', value: '#c99700' },
+  { label: 'Green', value: '#1f8f4e' },
+  { label: 'Teal', value: '#0e8aa8' },
+  { label: 'Blue', value: '#2f6fdf' },
+  { label: 'Purple', value: '#7c4ddb' },
+  { label: 'Pink', value: '#cf3f8f' },
+
+  { label: 'Deep red', value: '#99231b' },
+  { label: 'Deep orange', value: '#9a4d06' },
+  { label: 'Deep amber', value: '#8a6800' },
+  { label: 'Deep green', value: '#126338' },
+  { label: 'Deep teal', value: '#085f75' },
+  { label: 'Deep blue', value: '#1c4aa6' },
+  { label: 'Deep purple', value: '#55309f' },
+  { label: 'Deep pink', value: '#932560' },
+
+  { label: 'Pale red', value: '#f08f88' },
+  { label: 'Pale orange', value: '#f2ae6b' },
+  { label: 'Pale amber', value: '#e6c860' },
+  { label: 'Pale green', value: '#7fcf9d' },
+  { label: 'Pale teal', value: '#6cc7dd' },
+  { label: 'Pale blue', value: '#8fb4f5' },
+  { label: 'Pale purple', value: '#b79cf0' },
+  { label: 'Pale pink', value: '#ec96c4' },
+]
+
+/** Highlights: a soft row for long passages and a bright row that stands out. */
+export const HIGHLIGHT_COLORS = [
+  { label: 'Yellow', value: '#fff3a3' },
+  { label: 'Green', value: '#c9f2d0' },
+  { label: 'Blue', value: '#cfe4ff' },
+  { label: 'Pink', value: '#ffd6e7' },
+  { label: 'Orange', value: '#ffdcb8' },
+  { label: 'Purple', value: '#e4d7ff' },
+  { label: 'Teal', value: '#c4f0ee' },
+  { label: 'Grey', value: '#e4e3de' },
+
+  { label: 'Bright yellow', value: '#ffe433' },
+  { label: 'Bright green', value: '#8fe38a' },
+  { label: 'Bright blue', value: '#7cc4ff' },
+  { label: 'Bright pink', value: '#ff8fc7' },
+  { label: 'Bright orange', value: '#ffab57' },
+  { label: 'Bright purple', value: '#b596ff' },
+  { label: 'Bright teal', value: '#5fdcd3' },
+  { label: 'Red', value: '#ff8a80' },
+]

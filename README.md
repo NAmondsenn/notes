@@ -1,0 +1,192 @@
+# Notes
+
+A clean, free word processor for organised notes. It runs in any modern browser, installs like an app on phones, tablets and computers, and keeps working offline.
+
+## What it does
+
+- **Notebooks and notes** in a sidebar, with search across everything and a Trash you can restore from.
+- **Pins and tags**: pin a note to the top of the sidebar; add tags under a note's title and find notes by tag from the sidebar or by searching `#tag`.
+- **Quick switcher**: ⌘O / Ctrl+O jumps to any note by typing part of its name, or starts a new one with that name.
+- **Templates**: the arrow beside *New note* offers lecture notes, Cornell notes, a revision sheet, an essay plan, a lab report and more. Any note can be saved as a template of your own (they live in a notebook called *Templates*).
+- **Writing tools**: headings, fonts and sizes (any size to one decimal place), bold/italic/underline, colours and highlights, bulleted, numbered and check lists, tables, images, links, quotes and code blocks.
+- **Find and replace** inside a note (⌘F / Ctrl+F).
+- **Equations**: type `$x^2$`, or use Insert → Equation. Formulas are written in LaTeX, with buttons for common symbols.
+- **PDFs and slides**: Insert → PDF or slides (or drop a PDF on the page) puts each page into the note as a picture with a line under it, ready to be written on with the pen or typed beside. PowerPoint files need saving as PDF first.
+- **Paper**: plain, lined, squared or dotted, from a note's ••• menu.
+- **Colours**: palettes for text and highlights, plus a colour wheel for any other colour; recently used ones are remembered.
+- **Fonts**: eleven, six of which ship with the app (Inter, Nunito, Atkinson Hyperlegible, Lora, Caveat, JetBrains Mono) so they look the same on every device and work offline.
+- **Keyboard shortcuts** for formatting, lists, headings, drawing tools and moving around; Settings → Keyboard shortcuts lists them all (or press ⌘/ or Ctrl+/).
+- **Accent colour**: choose the app's colour in Settings.
+- **Handwriting**: a pen, highlighter and eraser that work anywhere on the page, and a lasso to select, move or delete what you wrote. With a stylus, just start writing. Hold the pen still at the end of a stroke to tidy it into a straight line, a box, a triangle, an arrow or a circle.
+- **Pictures**: resize by dragging a corner, crop, draw or type on them, put them on the left, centre or right, and lift them out of the text to place anywhere: in front of the text, behind it, or with the text flowing around them. A guide line shows when a picture you are dragging is centred on the page or level with a margin.
+- **Titles** can be aligned left, centre or right: click the title, then use the alignment button or its shortcuts.
+- **Outline** of a note's headings, to jump between sections.
+- **Word files**: open `.docx` files, and save any note as `.docx` or as a PDF (through Print).
+- **Autosave** on the device, plus a one-file backup of all notes that can be restored on any device.
+- **Sync** between your devices through a small server you run yourself.
+- **Light and dark** appearance.
+
+### How handwriting and free pictures behave
+
+- They are attached to the paragraph they sit beside, so they move with it when you add or remove text above.
+- A note that has them keeps the layout of a full page on every device, so everything stays lined up with the text. On a phone that page is shrunk to fit; the magnifier button in the top bar switches to full size.
+- A PDF (Print) keeps them exactly where they are. A Word file can't hold handwriting over text, so there each piece of handwriting becomes a picture placed after the paragraph it belongs to.
+- A free picture starts in front of the text. Select it to choose **In front**, **Behind** or **Wrap**:
+  - *Wrap* makes the text flow around the picture, and re-flow as you drag it. The text runs down the wider side of the picture; if neither side has room for a readable column, it goes above and below instead. This works in paragraphs, headings, lists and quotes; tables and code blocks keep their shape and move below the picture.
+  - *Behind* puts the picture under the text. Pick it up by pressing a part of it that no words cover; once it is selected, drag it from anywhere. On a touch screen, tap it first, then drag.
+  - "Put in text" returns a picture to the flow of the note, as a line of its own.
+- While you drag a picture it snaps to the middle of the page and to the left and right margins, and a line shows which. Hold Alt to place it freely, or nudge a selected picture with the arrow keys (Shift for bigger steps).
+- In a Word file, a free picture is placed after the paragraph it sits beside; Word's own floating layout is not written.
+
+## Run it on this computer
+
+```bash
+npm install
+```
+
+```bash
+npm run dev
+```
+
+Then open http://localhost:5173.
+
+## Sync between devices
+
+Notes comes with a small server that serves the app and keeps your notes in step across every device you sign in on. It needs only Node 18 or newer, has no other dependencies, and stores notes as plain files.
+
+Each device keeps its own full copy and works offline; changes are sent when it is next online. If the same note is edited on two devices before they sync, both versions are kept: one stays as the note, the other appears beside it as "(conflicted copy)".
+
+### 1. Make the bundle (on this computer)
+
+```bash
+npm run bundle
+```
+
+This builds the app and creates `notes-server.tgz` with everything the server needs.
+
+### 2. Set up the container
+
+In a new Proxmox container (Debian 12 or 13, or Ubuntu; 1 core, 512 MB and a few GB of disk are plenty), as root:
+
+```bash
+apt update && apt install -y nodejs
+```
+
+Copy `notes-server.tgz` into the container (for example `scp` it to the Proxmox host and `pct push <id> notes-server.tgz /root/notes-server.tgz`), then:
+
+```bash
+useradd --system --home /var/lib/notes --create-home --shell /usr/sbin/nologin notes && chmod 700 /var/lib/notes
+```
+
+```bash
+mkdir -p /opt/notes && tar -xzf /root/notes-server.tgz -C /opt/notes --no-same-owner
+```
+
+Choose a long password (at least 8 characters, without `"` or `\`). This asks for it without showing it, and saves it where only root can read it:
+
+```bash
+read -rsp 'Notes password: ' P && install -m 600 /dev/null /etc/notes.env && printf 'NOTES_PASSWORD="%s"\n' "$P" > /etc/notes.env; unset P
+```
+
+Then start the server and have it start on boot:
+
+```bash
+cp /opt/notes/deploy/notes.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now notes
+```
+
+`systemctl status notes` should show it running on port 8787.
+
+### 3. Point your Cloudflare Tunnel at it
+
+Add a public hostname to the tunnel with the service `http://<container address>:8787`. The tunnel provides `https`, which the app needs to install and work offline.
+
+The server asks for its password before any device can read or change notes. For a second lock, put a Cloudflare Access policy on the hostname so only you can reach it at all. With Access on, a device will occasionally show "Sign in again to sync" when its Access session runs out; tapping that signs you back in.
+
+### 4. Use it
+
+Open the hostname on each device, enter the password once, and install the app:
+
+- **iPhone / iPad**: Safari → Share → *Add to Home Screen*
+- **Android**: Chrome → menu → *Install app*
+- **Mac / Windows**: Chrome or Edge → install icon in the address bar (Safari: File → *Add to Dock*)
+
+The sidebar shows the sync state. Settings → *Stop syncing on this device* signs a device out; its notes stay on it.
+
+### Looking after it
+
+- **Back up** `/var/lib/notes`. That folder is all of your notes: `records/` holds the notes and `assets/` their pictures.
+- **Update the app**: run `npm run bundle` again, copy the new bundle in, then `rm -rf /opt/notes/dist /opt/notes/server && tar -xzf /root/notes-server.tgz -C /opt/notes --no-same-owner && systemctl restart notes`. Notes are not touched.
+- **Storage**: Settings shows how much of the notes disk is used. To add more, grow the
+  disk from the Proxmox host — for example another 5 GB:
+  `pct resize <id> mp0 +5G` (this grows the filesystem too; no restart needed).
+- **Logs**: `journalctl -u notes`.
+
+### If you forget the password
+
+Set a new one on the server; this never goes through the sign-in screen, so a lockout can
+never block it. On the container:
+
+```bash
+notes-set-password
+```
+
+(Or edit `/etc/notes.env` and `systemctl restart notes`.) Every device is then signed out and
+asks for the new password, and any sign-in timeout is cleared. Your notes are not touched.
+
+Wrong passwords are rate-limited: after five wrong tries from one place, sign-in is paused for
+a minute, and the wait doubles with each further try (up to an hour). A correct password clears
+it. The pause is per visitor, so it can't lock you out of your own server for long, and the
+reset above always works regardless.
+
+### Lock it down to the tunnel only
+
+By default the server listens on all addresses, so on your LAN it can also be reached directly
+at `http://<container-ip>:8787`, skipping Cloudflare. To allow **only** the tunnel (which runs
+in the same container), point the tunnel's public hostname at `localhost:8787` instead of the
+container's IP, then add `Environment=HOST=127.0.0.1` to the service:
+
+```bash
+systemctl edit notes   # add the two lines below, save
+#   [Service]
+#   Environment=HOST=127.0.0.1
+systemctl restart notes
+```
+
+Now nothing on the LAN can reach it; only the tunnel can.
+
+To try the server on this computer first:
+
+```bash
+npm run build && NOTES_PASSWORD="a test password" npm start
+```
+
+Then open http://localhost:8787.
+
+## Without a server
+
+The app also works from any static web host (upload the `dist` folder), or on this computer alone. In that case notes stay on each device, and you move them with **Settings → Back up all notes** and **Restore from a backup**. Restoring merges: the newer version of each note wins and nothing is deleted.
+
+## Where notes are kept
+
+Every device stores its notes in the browser, so they open instantly and offline. With the server, a copy of everything also lives in the server's data folder.
+
+Clearing a browser's site data removes the notes stored in that browser. With sync they come back from the server after signing in again; without it, keep a recent backup.
+
+Pictures (including pages of PDFs) are stored once each, apart from the text of the notes they appear in. A note with fifty slides in it is then only a few kilobytes to save and to sync when a word changes; each picture is sent to the server once. A device that has a note but not yet one of its pictures shows a dashed box until the picture arrives. The server keeps every picture it has been sent, including ones no note uses any more.
+
+Some things do not carry into Word files: equations are written out as their formula, handwriting and free pictures are placed after the paragraph they belong to, and font sizes are rounded to the nearest half point.
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `src/App.tsx` | App shell: sidebar, dialogs, import and backup actions |
+| `src/editor/` | The editor, toolbar and editor extensions |
+| `src/components/` | Sidebar, menus and dialogs |
+| `src/ink/` | Handwriting, free pictures and the picture editor |
+| `src/lib/` | Storage (IndexedDB), the picture store, the notes library, templates, sync and helpers |
+| `src/io/` | Word export and import, and reading PDFs |
+| `scripts/copy-pdfjs.mjs` | Copies the PDF reader's fonts and decoders into `public/pdfjs` before each build |
+| `src/styles.css` | All styling, including dark mode and print |
+| `server/server.mjs` | The sync server |
+| `deploy/notes.service` | systemd unit for running the server |

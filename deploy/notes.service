@@ -1,0 +1,23 @@
+# systemd unit for the Notes server.
+# Install as /etc/systemd/system/notes.service (see README, "Sync between devices").
+
+[Unit]
+Description=Notes server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=notes
+Group=notes
+WorkingDirectory=/opt/notes
+# Holds NOTES_PASSWORD. Keep it readable by root only.
+EnvironmentFile=/etc/notes.env
+Environment=NOTES_DATA=/var/lib/notes
+Environment=PORT=8787
+ExecStart=/usr/bin/node /opt/notes/server/server.mjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

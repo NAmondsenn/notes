@@ -1,0 +1,27 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "notes",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5173",
+        "--strictPort"
+      ],
+      "port": 5173
+    },
+    {
+      "name": "notes-stable",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "stable"
+      ],
+      "port": 4321
+    }
+  ]
+}

@@ -1,0 +1,481 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { FileUp, PanelLeft, SquarePen } from 'lucide-react'
+import { Dialog, type DialogRequest } from './components/Dialog'
+import { Shortcuts } from './components/Shortcuts'
+import { Sidebar } from './components/Sidebar'
+import { Switcher } from './components/Switcher'
+import { TidalPill } from './components/TidalPill'
+import { NoteView } from './editor/NoteView'
+import { applyAccent, DEFAULT_ACCENT } from './lib/accent'
+import { readBackup, store } from './lib/db'
+import { useLibrary, type NewNote } from './lib/library'
+import { onRemoteUpdate, passGate, signIn, signOut, startSync, syncNow, useSyncState } from './lib/sync'
+import { TEMPLATES, TEMPLATES_NOTEBOOK, fromTemplate, templatesNotebook } from './lib/templates'
+import type { NoteMeta, Notebook, SortMode, ThemeMode } from './lib/types'
+import { cx, isNarrow, pickFiles, saveFile, useEvent, useLatest, useLocalState, useNarrow } from './lib/util'
+
+interface Toast {
+  id: number
+  text: string
+}
+
+function applyTheme(theme: ThemeMode) {
+  const root = document.documentElement
+  if (theme === 'system') delete root.dataset.theme
+  else root.dataset.theme = theme
+  // Match the browser or phone status bar to the app's top bar.
+  const bar = getComputedStyle(root).getPropertyValue('--bar').trim()
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', bar || '#ffffff')
+}
+
+export default function App() {
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const toastId = useRef(0)
+  const notify = useCallback((text: string) => {
+    const id = ++toastId.current
+    setToasts((list) => [...list.filter((t) => t.text !== text), { id, text }])
+    window.setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), 3500)
+  }, [])
+
+  const lib = useLibrary(notify)
+  const [currentId, setCurrentId] = useLocalState<string | null>('folio.current', null)
+  const [collapsed, setCollapsed] = useLocalState<string[]>('folio.collapsed', ['__trash__'])
+  const [sort, setSort] = useLocalState<SortMode>('folio.sort', 'created')
+  const [theme, setTheme] = useLocalState<ThemeMode>('folio.theme', 'system')
+  const [accent, setAccent] = useLocalState('folio.accent', DEFAULT_ACCENT)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(() => !isNarrow())
+  const narrow = useNarrow()
+  const [dialog, setDialog] = useState<DialogRequest | null>(null)
+  const [focusTitleFor, setFocusTitleFor] = useState<string | null>(null)
+  // Bumped when the open note has been replaced in storage (a restore, or a
+  // change from another device), so that it is loaded again.
+  const [epoch, setEpoch] = useState(0)
+  const sync = useSyncState()
+
+  const current = lib.notes.find((n) => n.id === currentId) ?? null
+  const currentNotebook = current ? lib.notebooks.find((nb) => nb.id === current.notebookId) : undefined
+
+  useEffect(() => {
+    applyTheme(theme)
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = () => applyTheme(theme)
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [theme])
+
+  const askForPassword = useEvent(() => {
+    setDialog({
+      kind: 'prompt',
+      title: 'Sign in to sync',
+      body: 'Enter the password you set on your Notes server. Your notes will then stay in step across your devices.',
+      label: 'Server password',
+      secret: true,
+      confirm: 'Sign in',
+      cancel: 'Not now',
+      onSubmit: async (password) => {
+        const result = await signIn(password)
+        if (result === 'wrong') notify('That password was not accepted.')
+        else if (result === 'blocked') notify('Too many attempts. Try again in a few minutes.')
+        else if (result === 'unreachable') notify('Could not reach the server. Check your connection.')
+      },
+    })
+  })
+
+  // Sync starts once the notes are loaded. Changes from other devices refresh
+  // the lists, and reopen the current note if it was one of them.
+  const currentIdRef = useLatest(currentId)
+  useEffect(() => {
+    if (!lib.ready) return
+    const stopListening = onRemoteUpdate(({ ids, conflicts }) => {
+      void lib.reload()
+      if (currentIdRef.current && ids.includes(currentIdRef.current)) setEpoch((n) => n + 1)
+      if (conflicts) {
+        notify('A note was changed on two devices. The version from this device was kept as a copy.')
+      }
+    })
+    const stopSync = startSync()
+    return () => {
+      stopListening()
+      stopSync()
+    }
+  }, [lib.ready, lib.reload, currentIdRef, notify])
+
+  // The first time a server is found, offer to sign in.
+  const offered = useRef(false)
+  useEffect(() => {
+    if (sync !== 'locked' || offered.current) return
+    offered.current = true
+    askForPassword()
+  }, [sync, askForPassword])
+
+  const stopSyncing = useEvent(() => {
+    // Having just chosen to stop, don't be asked to sign in again straight away.
+    offered.current = true
+    signOut()
+  })
+
+  const onSyncClick = useEvent(() => {
+    if (sync === 'locked') askForPassword()
+    else if (sync === 'gate') passGate()
+    else void syncNow()
+  })
+
+  useEffect(() => {
+    applyAccent(accent)
+  }, [accent])
+
+  // Crossing between phone and desktop widths: show the sidebar when there is room for it.
+  const wasNarrow = useRef(narrow)
+  useEffect(() => {
+    if (wasNarrow.current === narrow) return
+    wasNarrow.current = narrow
+    setSidebarOpen(!narrow)
+  }, [narrow])
+
+  // On first load, open the last note, or the most recent one.
+  const opened = useRef(false)
+  useEffect(() => {
+    if (!lib.ready || opened.current) return
+    opened.current = true
+    if (current) return
+    const latest = lib.notes.filter((n) => n.trashedAt == null).sort((a, b) => b.updatedAt - a.updatedAt)[0]
+    if (latest) setCurrentId(latest.id)
+    else if (isNarrow()) setSidebarOpen(true)
+  }, [lib.ready, lib.notes, current, setCurrentId])
+
+  const openNote = useEvent((id: string) => {
+    setCurrentId(id)
+    setFocusTitleFor(null)
+    if (isNarrow()) setSidebarOpen(false)
+  })
+
+  const newNote = useEvent((notebookId?: string, init?: NewNote) => {
+    const target =
+      notebookId ??
+      (current && current.trashedAt == null ? currentNotebook?.id : undefined) ??
+      lib.notebooks[0]?.id ??
+      lib.createNotebook('Notes').id
+    const note = lib.createNote(target, init)
+    setCollapsed((list) => list.filter((id) => id !== target))
+    setCurrentId(note.id)
+    // A note that arrives with a name (from the quick switcher) is ready to be written in.
+    setFocusTitleFor(init?.title ? null : note.id)
+    if (isNarrow()) setSidebarOpen(false)
+  })
+
+  /** Start a note from a built-in template, or from one of the notes in the Templates notebook. */
+  const newFromTemplate = useEvent(async (id: string) => {
+    const builtIn = TEMPLATES.find((t) => t.id === id)
+    if (builtIn) {
+      newNote(undefined, fromTemplate(builtIn))
+      return
+    }
+    const own = lib.notes.find((n) => n.id === id)
+    if (!own) return
+    try {
+      const doc = await store.getDoc(own.id)
+      // New notes go beside the one that is open, not into the Templates notebook itself.
+      const home = templatesNotebook(lib.notebooks)
+      const beside = current && current.trashedAt == null && current.notebookId !== home?.id ? current.notebookId : undefined
+      const target = beside ?? lib.notebooks.find((nb) => nb.id !== home?.id)?.id ?? lib.createNotebook('Notes').id
+      const note = lib.createNote(target, { content: doc?.content ?? '', text: own.text, paper: own.paper })
+      if (own.tags?.length) lib.updateNote(note.id, { tags: own.tags })
+      setCollapsed((list) => list.filter((x) => x !== target))
+      setCurrentId(note.id)
+      setFocusTitleFor(note.id)
+      if (isNarrow()) setSidebarOpen(false)
+    } catch (err) {
+      console.error(err)
+      notify('That template could not be opened.')
+    }
+  })
+
+  const saveAsTemplate = useEvent(async (note: NoteMeta) => {
+    try {
+      const doc = await store.getDoc(note.id)
+      const home = templatesNotebook(lib.notebooks) ?? lib.createNotebook(TEMPLATES_NOTEBOOK)
+      lib.createNote(home.id, {
+        title: note.title.trim() || 'Untitled template',
+        content: doc?.content ?? '',
+        text: note.text,
+        paper: note.paper,
+      })
+      notify('Saved as a template. Find it under the arrow beside “New note”.')
+    } catch (err) {
+      console.error(err)
+      notify('That note could not be saved as a template.')
+    }
+  })
+
+  const newNotebook = useEvent(() => {
+    setDialog({
+      kind: 'prompt',
+      title: 'New notebook',
+      label: 'Name, for example a subject',
+      confirm: 'Create',
+      onSubmit: (name) => {
+        const nb = lib.createNotebook(name)
+        const note = lib.createNote(nb.id)
+        setCurrentId(note.id)
+        setFocusTitleFor(note.id)
+        if (isNarrow()) setSidebarOpen(false)
+      },
+    })
+  })
+
+  const renameNotebook = useEvent((nb: Notebook) => {
+    setDialog({
+      kind: 'prompt',
+      title: 'Rename notebook',
+      label: 'Notebook name',
+      initial: nb.name,
+      confirm: 'Rename',
+      onSubmit: (name) => lib.updateNotebook(nb.id, { name }),
+    })
+  })
+
+  const deleteNotebook = useEvent((nb: Notebook) => {
+    const count = lib.notes.filter((n) => n.notebookId === nb.id && n.trashedAt == null).length
+    setDialog({
+      kind: 'confirm',
+      title: `Delete “${nb.name}”?`,
+      body:
+        count === 0
+          ? 'This notebook is empty.'
+          : `Its ${count} ${count === 1 ? 'note' : 'notes'} will move to the Trash, where you can restore them.`,
+      confirm: 'Delete notebook',
+      danger: true,
+      onConfirm: () => lib.deleteNotebook(nb.id),
+    })
+  })
+
+  const moveNote = useEvent((note: NoteMeta) => {
+    setDialog({
+      kind: 'choose',
+      title: 'Move to notebook',
+      options: lib.notebooks.map((nb) => ({
+        id: nb.id,
+        label: nb.name,
+        color: nb.color,
+        current: nb.id === note.notebookId,
+      })),
+      onChoose: (notebookId) => {
+        lib.updateNote(note.id, { notebookId })
+        setCollapsed((list) => list.filter((id) => id !== notebookId))
+      },
+    })
+  })
+
+  const deleteForever = useEvent((note: NoteMeta) => {
+    setDialog({
+      kind: 'confirm',
+      title: 'Delete this note forever?',
+      body: `“${note.title.trim() || 'Untitled'}” will be removed from this device. This can’t be undone.`,
+      confirm: 'Delete forever',
+      danger: true,
+      onConfirm: () => lib.deleteForever([note.id]),
+    })
+  })
+
+  const emptyTrash = useEvent(() => {
+    const ids = lib.notes.filter((n) => n.trashedAt != null).map((n) => n.id)
+    setDialog({
+      kind: 'confirm',
+      title: 'Empty the Trash?',
+      body: `${ids.length} ${ids.length === 1 ? 'note' : 'notes'} will be removed from this device. This can’t be undone.`,
+      confirm: 'Empty Trash',
+      danger: true,
+      onConfirm: () => lib.deleteForever(ids),
+    })
+  })
+
+  const importDocuments = useEvent(async () => {
+    const files = await pickFiles('.docx,.pdf,.txt,.md,text/plain,application/pdf', true)
+    if (!files.length) return
+    const target =
+      (current && current.trashedAt == null ? currentNotebook?.id : undefined) ??
+      lib.notebooks[0]?.id ??
+      lib.createNotebook('Notes').id
+    const { readDocument } = await import('./io/import')
+    let last: NoteMeta | null = null
+    for (const file of files) {
+      try {
+        if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) notify(`Opening “${file.name}”…`)
+        last = lib.createNote(target, await readDocument(file))
+      } catch (err) {
+        console.error(err)
+        notify(err instanceof Error && err.message.startsWith('“') ? err.message : `“${file.name}” could not be opened.`)
+      }
+    }
+    if (last) {
+      setCollapsed((list) => list.filter((id) => id !== target))
+      openNote(last.id)
+    }
+  })
+
+  const backUp = useEvent(async () => {
+    try {
+      const stamp = new Date().toISOString().slice(0, 10)
+      await saveFile(await store.exportBackup(), `notes-backup-${stamp}.json`)
+    } catch (err) {
+      console.error(err)
+      notify('The backup could not be created.')
+    }
+  })
+
+  const restore = useEvent(async () => {
+    const [file] = await pickFiles('.json,application/json')
+    if (!file) return
+    try {
+      const backup = await readBackup(file)
+      const added = await store.mergeBackup(backup)
+      await lib.reload()
+      setEpoch((n) => n + 1)
+      notify(
+        added.notes === 0
+          ? 'Everything in that backup is already here.'
+          : `Restored ${added.notes} ${added.notes === 1 ? 'note' : 'notes'}.`,
+      )
+    } catch (err) {
+      console.error(err)
+      notify(err instanceof Error ? err.message : 'That backup could not be restored.')
+    }
+  })
+
+  const toggleNotebook = useEvent((id: string) => {
+    setCollapsed((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]))
+  })
+
+  const toggleSidebar = useEvent(() => setSidebarOpen((open) => !open))
+
+  // Shortcuts that work anywhere in the app. (Formatting shortcuts belong to the editor.)
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      // AltGr is how many keyboards type ordinary letters, so it never counts as a shortcut.
+      if (!(event.metaKey || event.ctrlKey) || event.getModifierState?.('AltGraph')) return
+      if (event.key === '/' && !event.shiftKey && !event.altKey) {
+        event.preventDefault()
+        setShortcutsOpen((open) => !open)
+      } else if (event.altKey && !event.shiftKey && event.code === 'KeyN') {
+        event.preventDefault()
+        newNote()
+      } else if (event.altKey && !event.shiftKey && event.code === 'KeyS') {
+        event.preventDefault()
+        toggleSidebar()
+      } else if (event.shiftKey && !event.altKey && event.code === 'KeyF') {
+        event.preventDefault()
+        setSidebarOpen(true)
+        window.setTimeout(() => document.querySelector<HTMLInputElement>('.search input')?.focus(), 80)
+      } else if (!event.shiftKey && !event.altKey && event.code === 'KeyO') {
+        // Instead of the browser's "open a file".
+        event.preventDefault()
+        setSwitcherOpen((open) => !open)
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [newNote, toggleSidebar])
+
+  return (
+    <div className={cx('app', sidebarOpen && 'sidebar-open')}>
+      <Sidebar
+        lib={lib}
+        currentId={current?.id ?? null}
+        collapsed={collapsed}
+        sort={sort}
+        theme={theme}
+        sync={sync}
+        accent={accent}
+        // Keep the colour as actually used (darkened if it was too pale to read),
+        // so the next launch can apply it before the app has loaded.
+        onAccent={(color) => setAccent(applyAccent(color))}
+        onShortcuts={() => setShortcutsOpen(true)}
+        onSync={onSyncClick}
+        onSignOut={stopSyncing}
+        onToggleNotebook={toggleNotebook}
+        onSort={setSort}
+        onTheme={setTheme}
+        onOpen={openNote}
+        onNewNote={newNote}
+        onNewFromTemplate={newFromTemplate}
+        onJump={() => setSwitcherOpen(true)}
+        onNewNotebook={newNotebook}
+        onRenameNotebook={renameNotebook}
+        onDeleteNotebook={deleteNotebook}
+        onMoveNote={moveNote}
+        onDeleteForever={deleteForever}
+        onEmptyTrash={emptyTrash}
+        onImport={importDocuments}
+        onBackup={backUp}
+        onRestore={restore}
+        onClose={() => setSidebarOpen(false)}
+      />
+      {sidebarOpen && <div className="scrim" onClick={() => setSidebarOpen(false)} />}
+
+      {current ? (
+        <NoteView
+          key={`${current.id}:${epoch}`}
+          note={current}
+          notebook={currentNotebook}
+          lib={lib}
+          focusTitle={focusTitleFor === current.id}
+          onToggleSidebar={toggleSidebar}
+          onMove={moveNote}
+          onDeleteForever={deleteForever}
+          onOpen={openNote}
+          onSaveAsTemplate={saveAsTemplate}
+          notify={notify}
+        />
+      ) : (
+        <div className="main">
+          <header className="topbar">
+            <button type="button" className="icon-btn" aria-label="Show or hide sidebar" onClick={toggleSidebar}>
+              <PanelLeft size={18} />
+            </button>
+          </header>
+          {lib.ready && (
+            <div className="empty">
+              <h1>No note open</h1>
+              <p>Start a new note, or open a Word document or PDF you already have.</p>
+              <div className="empty-actions">
+                <button type="button" className="btn is-primary" onClick={() => newNote()}>
+                  <SquarePen size={16} /> New note
+                </button>
+                <button type="button" className="btn" onClick={importDocuments}>
+                  <FileUp size={16} /> Open a file
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <TidalPill
+        notebook={current && current.trashedAt == null ? currentNotebook : undefined}
+        detail={current?.title.trim() || undefined}
+      />
+      <Dialog request={dialog} onClose={() => setDialog(null)} />
+      {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
+      {switcherOpen && (
+        <Switcher
+          notes={lib.notes}
+          notebooks={lib.notebooks}
+          currentId={current?.id ?? null}
+          onOpen={openNote}
+          onCreate={(title) => newNote(undefined, { title })}
+          onClose={() => setSwitcherOpen(false)}
+        />
+      )}
+
+      <div className="toasts" role="status" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className="toast">
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
