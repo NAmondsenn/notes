@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { JSONContent } from '@tiptap/core'
 import { store } from './db'
+import { canMoveFolder, subtreeIds } from './folders'
 import type { NoteMeta, Notebook } from './types'
 import { htmlToText, uid } from './util'
 import { WELCOME_HTML, WELCOME_TITLE } from './welcome'
@@ -33,9 +34,12 @@ export interface NewNote {
 export type NotePatch = Partial<Pick<NoteMeta, 'title' | 'titleAlign' | 'notebookId' | 'pinned' | 'tags' | 'paper'>>
 
 export interface Library extends State {
-  createNotebook(name: string): Notebook
+  /** With a parent it is a subfolder, which is never a subject. */
+  createNotebook(name: string, parentId?: string): Notebook
   updateNotebook(id: string, patch: Partial<Pick<Notebook, 'name' | 'color'>>): void
-  /** Removes the notebook and moves its notes to the Trash. */
+  /** Moves a subfolder under another folder. False, and nothing changes, if `canMoveFolder` says no. */
+  moveNotebook(id: string, parentId: string): boolean
+  /** Removes the folder and its subfolders, and moves every note in them to the Trash. */
   deleteNotebook(id: string): void
   createNote(notebookId: string, init?: NewNote): NoteMeta
   updateNote(id: string, patch: NotePatch): void
@@ -138,8 +142,10 @@ export function useLibrary(onError: (message: string) => void): Library {
     const findNote = (id: string) => ref.current.notes.find((n) => n.id === id)
 
     const self: Omit<Library, keyof State> = {
-      createNotebook(name: string) {
+      createNotebook(name: string, parentId?: string) {
         const nb = makeNotebook(name, ref.current.notebooks.length)
+        // A parent deleted on another device meanwhile leaves this one Unfiled, not a new subject.
+        if (parentId) nb.parentId = parentId
         commit({ notebooks: [...ref.current.notebooks, nb] })
         guard(store.putNotebook(nb))
         return nb
@@ -148,22 +154,38 @@ export function useLibrary(onError: (message: string) => void): Library {
       updateNotebook(id: string, patch: Partial<Pick<Notebook, 'name' | 'color'>>) {
         const current = ref.current.notebooks.find((n) => n.id === id)
         if (!current) return
-        const next = { ...current, ...patch, updatedAt: Date.now() }
+        // Only these two: moving goes through moveNotebook, which checks the rules.
+        const next = { ...current, updatedAt: Date.now() }
+        if (patch.name !== undefined) next.name = patch.name
+        if (patch.color !== undefined) next.color = patch.color
         commit({ notebooks: ref.current.notebooks.map((n) => (n.id === id ? next : n)) })
         guard(store.putNotebook(next))
       },
 
+      moveNotebook(id: string, parentId: string) {
+        if (!canMoveFolder(ref.current.notebooks, id, parentId)) return false
+        const current = ref.current.notebooks.find((n) => n.id === id)
+        if (!current) return false
+        if (current.parentId === parentId) return true
+        const next = { ...current, parentId, updatedAt: Date.now() }
+        commit({ notebooks: ref.current.notebooks.map((n) => (n.id === id ? next : n)) })
+        guard(store.putNotebook(next))
+        return true
+      },
+
       deleteNotebook(id: string) {
         const now = Date.now()
+        const gone = new Set(subtreeIds(ref.current.notebooks, id))
+        if (!gone.size) return
         const moved: NoteMeta[] = []
         const notes = ref.current.notes.map((n) => {
-          if (n.notebookId !== id || n.trashedAt != null) return n
+          if (!gone.has(n.notebookId) || n.trashedAt != null) return n
           const next = { ...n, trashedAt: now, updatedAt: now }
           moved.push(next)
           return next
         })
-        commit({ notes, notebooks: ref.current.notebooks.filter((n) => n.id !== id) })
-        guard(Promise.all([...moved.map((n) => store.putNote(n)), store.deleteNotebook(id)]))
+        commit({ notes, notebooks: ref.current.notebooks.filter((n) => !gone.has(n.id)) })
+        guard(Promise.all([...moved.map((n) => store.putNote(n)), ...[...gone].map((g) => store.deleteNotebook(g))]))
       },
 
       createNote(notebookId: string, init: NewNote = {}) {
@@ -227,12 +249,8 @@ export function useLibrary(onError: (message: string) => void): Library {
       restoreNote(id: string) {
         const current = findNote(id)
         if (!current) return
-        // The note's notebook may have been deleted since; fall back to another.
-        let notebookId = current.notebookId
-        if (!ref.current.notebooks.some((n) => n.id === notebookId)) {
-          notebookId = (ref.current.notebooks[0] ?? self.createNotebook('Notes')).id
-        }
-        const next = { ...current, notebookId, trashedAt: null, updatedAt: Date.now() }
+        // If its folder was deleted since, the note keeps the id and shows under Unfiled.
+        const next = { ...current, trashedAt: null, updatedAt: Date.now() }
         setNote(next)
         guard(store.putNote(next))
       },

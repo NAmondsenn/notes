@@ -117,7 +117,8 @@ export const TEMPLATES: Template[] = [
 export const TEMPLATES_NOTEBOOK = 'Templates'
 
 export function templatesNotebook(notebooks: Notebook[]): Notebook | undefined {
-  return notebooks.find((nb) => nb.name.trim().toLowerCase() === TEMPLATES_NOTEBOOK.toLowerCase())
+  // A subfolder with this name is an ordinary folder inside a subject.
+  return notebooks.find((nb) => !nb.parentId && nb.name.trim().toLowerCase() === TEMPLATES_NOTEBOOK.toLowerCase())
 }
 
 /** The user's own templates: the notes in their Templates notebook. */

@@ -4,6 +4,11 @@ export interface Notebook {
   id: string
   name: string
   color: string
+  /**
+   * The folder this one sits in. Not set for a top-level folder, which is a subject.
+   * Only subfolders have one, so a subject can't quietly stop being one.
+   */
+  parentId?: string | null
   createdAt: number
   updatedAt: number
 }
