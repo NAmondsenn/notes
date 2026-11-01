@@ -940,7 +940,6 @@ test('summary: a failed request writes nothing, and an older summary survives it
     (req, res) => res.end('this is not JSON'),
     answer(200, { text: '   ' }),
     answer(200, { nope: true }),
-    answer(200, { text: 'Now a different note fails.' }),
   ]
   const gf = await startFakeGetFlashed((req, res, body, entry) => replies[gf.seen.indexOf(entry)](req, res))
   const notes = await startNotes({ FLASHCARDS_URL: gf.url })
@@ -1030,6 +1029,68 @@ test("summary: deleting a note removes its summary; trashing it doesn't", async 
     assert.equal((await notes.post(summaryBody(), { query: queryFor('gone') })).status, 200)
     assert.equal((await notes.get('gone')).status, 404)
     assert.equal(fs.readdirSync(notes.summaries).length, 1)
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: a note deleted while GetFlashed is still working gets no summary file', async () => {
+  const held = []
+  const gf = await startFakeGetFlashed((req, res) => held.push(res))
+  const notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    await notes.sync([noteChange('gone'), noteChange('stays')])
+    const finish = (text) => {
+      const res = held.shift()
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ text }))
+    }
+
+    // The note is deleted while the upstream call is open (the check before the file is written).
+    const pending = notes.post(summaryBody(), { query: queryFor('gone') })
+    await until('the upstream call', () => held.length === 1)
+    assert.equal((await notes.sync([{ ...noteChange('gone', {}, true), updatedAt: T + 1 }])).json.accepted.length, 1)
+    finish('Too late.')
+    assert.equal((await pending).status, 200, 'the caller is still answered')
+    assert.equal((await notes.get('gone')).status, 404)
+    assert.equal(fs.readdirSync(notes.summaries).length, 0, 'no file was left behind')
+
+    // Control: another note being deleted during the call changes nothing for this one.
+    const other = notes.post(summaryBody(), { query: queryFor('stays') })
+    await until('the upstream call', () => held.length === 1)
+    await notes.sync([{ ...noteChange('gone', {}, true), updatedAt: T + 2 }])
+    finish('Still wanted.')
+    assert.equal((await other).status, 200)
+    assert.equal((await notes.get('stays')).json.text, 'Still wanted.')
+  } finally {
+    await notes.stop()
+    await gf.close()
+  }
+})
+
+test('summary: a note deleted while its summary is being written leaves no file', async () => {
+  // The reply is large, so parsing and writing take a moment, and the deletion is sent as the reply goes out.
+  // Whichever side of the write the deletion lands on, nothing may be left behind.
+  const big = 'x'.repeat(900_000)
+  let notes
+  const gf = await startFakeGetFlashed((req, res) => {
+    // Requests come one at a time, in the order of the notes.
+    const mine = `n${gf.seen.length - 1}`
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ text: big }), () => void notes.sync([{ ...noteChange(mine, {}, true), updatedAt: T + 1 }]).catch(() => {}))
+  })
+  notes = await startNotes({ FLASHCARDS_URL: gf.url })
+  try {
+    const rounds = 30
+    await notes.sync(Array.from({ length: rounds }, (_v, i) => noteChange(`n${i}`)))
+    for (let i = 0; i < rounds; i++) {
+      assert.equal((await notes.post(summaryBody(), { query: queryFor(`n${i}`) })).status, 200)
+    }
+    // Let the last deletion finish, then nothing may remain for any of them.
+    await until('every upstream call', () => gf.seen.length === rounds)
+    await new Promise((r) => setTimeout(r, 300))
+    assert.deepEqual(fs.readdirSync(notes.summaries), [])
   } finally {
     await notes.stop()
     await gf.close()

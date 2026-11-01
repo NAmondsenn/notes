@@ -9,6 +9,7 @@ import { NoteView } from './editor/NoteView'
 import { applyAccent, DEFAULT_ACCENT } from './lib/accent'
 import { readBackup, store } from './lib/db'
 import { useLibrary, type NewNote } from './lib/library'
+import { useSummaryCleanup } from './lib/summary'
 import { onRemoteUpdate, passGate, signIn, signOut, startSync, syncNow, useSyncState } from './lib/sync'
 import { canMoveFolder, folderChoices, folderDeleteBody, folderPath, topFolderOf } from './lib/folders'
 import { TEMPLATES, TEMPLATES_NOTEBOOK, fromTemplate, templatesNotebook } from './lib/templates'
@@ -39,6 +40,8 @@ export default function App() {
   }, [])
 
   const lib = useLibrary(notify)
+  // A deleted note's kept summary goes too, whether it was deleted here or on another device.
+  useSummaryCleanup(lib.ready, lib.notes)
   const [currentId, setCurrentId] = useLocalState<string | null>('folio.current', null)
   const [collapsed, setCollapsed] = useLocalState<string[]>('folio.collapsed', ['__trash__'])
   const [sort, setSort] = useLocalState<SortMode>('folio.sort', 'created')

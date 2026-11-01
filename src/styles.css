@@ -2364,6 +2364,7 @@ textarea {
 }
 
 .summary-go {
+  flex: none;
   margin: 4px 10px 0;
   align-self: flex-start;
 }

@@ -21,6 +21,7 @@ import {
   collectImages,
   hashText,
   loadSummary,
+  pruneSummaries,
   readPictures,
   requestSummary,
   summaryMessage,
@@ -269,5 +270,37 @@ describe('the stored summary', () => {
     expect(cachedSummary('n1')).toBeNull()
     localStorage.setItem('folio.summary.n1', '{not json')
     expect(cachedSummary('n1')).toBeNull()
+  })
+})
+
+describe('pruneSummaries', () => {
+  test('drops the kept summary of notes that are gone, and nothing else', () => {
+    localStorage.setItem('folio.summary.n1', JSON.stringify(stored()))
+    localStorage.setItem('folio.summary.n2', JSON.stringify(stored({ noteId: 'n2' })))
+    localStorage.setItem('folio.summary', 'true') // the panel's open state, not a summary
+    localStorage.setItem('folio.sync', '{}')
+    pruneSummaries(['n1'])
+    expect(localStorage.getItem('folio.summary.n1')).not.toBeNull()
+    expect(localStorage.getItem('folio.summary.n2')).toBeNull()
+    expect(localStorage.getItem('folio.summary')).toBe('true')
+    expect(localStorage.getItem('folio.sync')).toBe('{}')
+  })
+
+  test('a run or a read that ends after the note was pruned does not bring its key back', async () => {
+    pruneSummaries([])
+    sync.serverFetch.mockResolvedValue(reply(200, stored()))
+    await requestSummary({ noteId: 'n1', title: 'T', text: 'x', images: [], read: 0, total: 0 }, new AbortController().signal)
+    await loadSummary('n1')
+    expect(localStorage.getItem('folio.summary.n1')).toBeNull()
+    pruneSummaries(['n1']) // a note that exists is kept again
+    await loadSummary('n1')
+    expect(localStorage.getItem('folio.summary.n1')).not.toBeNull()
+  })
+
+  test('survives storage that throws', () => {
+    vi.spyOn(Storage.prototype, 'key').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    expect(() => pruneSummaries(['n1'])).not.toThrow()
   })
 })

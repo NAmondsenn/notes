@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import type { Editor } from '@tiptap/core'
 import { loadImage } from '../editor/images'
 import { overlayPictures } from '../ink/export'
@@ -201,13 +202,45 @@ export function cachedSummary(noteId: string): NoteSummary | null {
   }
 }
 
+/** The notes this device has, once the library has loaded; null before that. */
+let known: Set<string> | null = null
+
 function keepSummary(noteId: string, summary: NoteSummary | null) {
   try {
-    if (summary) localStorage.setItem(ROOM + noteId, JSON.stringify(summary))
-    else localStorage.removeItem(ROOM + noteId)
+    if (summary) {
+      // A run or a read that ends after the note was deleted must not bring its key back.
+      if (known && !known.has(noteId)) return
+      localStorage.setItem(ROOM + noteId, JSON.stringify(summary))
+    } else {
+      localStorage.removeItem(ROOM + noteId)
+    }
   } catch {
     // Private windows may refuse writes; the summary is simply read again next time.
   }
+}
+
+/**
+ * Drops the kept summary of every note that is not in `noteIds` (deleted here, or deleted on another
+ * device). Call it only with the whole library, never before it has loaded: a note that simply
+ * hasn't loaded yet would lose its copy.
+ */
+export function pruneSummaries(noteIds: Iterable<string>) {
+  known = new Set(noteIds)
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i)
+      if (key?.startsWith(ROOM) && !known.has(key.slice(ROOM.length))) localStorage.removeItem(key)
+    }
+  } catch {
+    // Without storage there is nothing kept to remove.
+  }
+}
+
+/** Prunes after the library loads and after every change to it (including those a sync brings in). */
+export function useSummaryCleanup(ready: boolean, notes: { id: string }[]) {
+  useEffect(() => {
+    if (ready) pruneSummaries(notes.map((n) => n.id))
+  }, [ready, notes])
 }
 
 /**
@@ -226,7 +259,7 @@ export async function loadSummary(noteId: string, signal?: AbortSignal): Promise
     if (!res.ok) return undefined
     const value: unknown = await res.json()
     if (!isSummary(value) || value.noteId !== noteId) return undefined
-    keepSummary(noteId, value)
+    if (!signal?.aborted) keepSummary(noteId, value)
     return value
   } catch {
     return undefined

@@ -264,3 +264,72 @@ describe('getNote', () => {
     expect(seen).toEqual(['After', undefined])
   })
 })
+
+describe('kept summaries follow the library', () => {
+  const keep = (id: string) => localStorage.setItem(`folio.summary.${id}`, JSON.stringify({ noteId: id, text: 'T', textHash: 'abcd1234', at: 1, read: 0, total: 0 }))
+  const kept = (id: string) => localStorage.getItem(`folio.summary.${id}`) != null
+
+  /** The library with the clean-up App runs beside it. */
+  async function openWithCleanup(notes: NoteMeta[]) {
+    const { store } = mods.db
+    await store.putNotebook(book('maths'))
+    for (const n of notes) await store.putNoteWithDoc(n, { id: n.id, content: '' })
+    const summary = await import('./summary')
+    const seen: { lib: Library | null } = { lib: null }
+    function Probe() {
+      seen.lib = mods.library.useLibrary(() => {})
+      summary.useSummaryCleanup(seen.lib.ready, seen.lib.notes)
+      return null
+    }
+    root = createRoot(document.createElement('div'))
+    await act(async () => root!.render(createElement(Probe)))
+    for (let i = 0; i < 50 && !seen.lib?.ready; i++) await act(async () => new Promise((r) => setTimeout(r, 5)))
+    expect(seen.lib?.ready).toBe(true)
+    return { lib: () => seen.lib!, summary }
+  }
+
+  test('delete forever removes the note\'s kept summary, and the others stay', async () => {
+    keep('n1')
+    keep('n2')
+    const { lib } = await openWithCleanup([note('n1', 'maths'), note('n2', 'maths')])
+    expect(kept('n1') && kept('n2')).toBe(true) // loaded notes keep theirs
+    await run(() => lib().deleteForever(['n1']))
+    expect(kept('n1')).toBe(false)
+    expect(kept('n2')).toBe(true)
+  })
+
+  test('a note deleted on another device loses its kept summary after the sync brings it in', async () => {
+    keep('n1')
+    keep('n2')
+    const { lib } = await openWithCleanup([note('n1', 'maths'), note('n2', 'maths')])
+    await mods.db.store.applyRemote([], {}, [{ kind: 'note', id: 'n1', seq: 9, updatedAt: T + 5, deleted: true, data: null }])
+    await act(async () => lib().reload())
+    // (This device's unsent copy may come back under a new id; the deleted id does not.)
+    expect(lib().notes.map((n) => n.id)).not.toContain('n1')
+    expect(kept('n1')).toBe(false)
+    expect(kept('n2')).toBe(true)
+  })
+
+  test('a run that ends after the note was deleted does not write its summary back', async () => {
+    const { lib, summary } = await openWithCleanup([note('n1', 'maths')])
+    await run(() => lib().deleteForever(['n1']))
+    const sync = await import('./sync')
+    const mine = { noteId: 'n1', text: 'Late.', textHash: 'abcd1234', at: 1, read: 0, total: 0 }
+    const fetchSpy = vi.spyOn(sync, 'serverFetch').mockResolvedValue({ ok: true, status: 200, type: 'basic', json: async () => mine } as Response)
+    await summary.requestSummary({ noteId: 'n1', title: 'T', text: 'x', images: [], read: 0, total: 0 }, new AbortController().signal)
+    expect(fetchSpy).toHaveBeenCalled()
+    expect(kept('n1')).toBe(false)
+  })
+
+  test('nothing is dropped before the library has loaded', async () => {
+    keep('n1')
+    const summary = await import('./summary')
+    function Probe() {
+      summary.useSummaryCleanup(false, [])
+      return null
+    }
+    root = createRoot(document.createElement('div'))
+    await act(async () => root!.render(createElement(Probe)))
+    expect(kept('n1')).toBe(true)
+  })
+})

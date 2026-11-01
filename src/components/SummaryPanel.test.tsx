@@ -13,13 +13,15 @@ const server = vi.hoisted(() => ({
   posts: [] as { query: URLSearchParams; release: (res: Response) => void }[],
   stored: new Map<string, unknown>(),
   offline: false,
+  // Reads fail but making a summary works: the server is reachable only for the one request.
+  noReads: false,
 }))
 const json = (status: number, body: unknown) => ({ ok: status < 400, status, type: 'basic', json: async () => body }) as Response
 vi.mock('../lib/sync', () => ({
   useSyncState: () => 'synced',
   syncNow: vi.fn(),
   serverFetch: (path: string, init?: RequestInit) => {
-    if (server.offline) return Promise.reject(new TypeError('Failed to fetch'))
+    if (server.offline || (server.noReads && init?.method !== 'POST')) return Promise.reject(new TypeError('Failed to fetch'))
     const url = new URL(path, 'http://x')
     const noteId = url.searchParams.get('note') ?? ''
     if (init?.method === 'POST') return new Promise<Response>((release) => server.posts.push({ query: url.searchParams, release }))
@@ -69,6 +71,7 @@ beforeEach(async () => {
   server.posts.length = 0
   server.stored.clear()
   server.offline = false
+  server.noReads = false
   mod = await import('./SummaryPanel')
   host = document.createElement('div')
   document.body.append(host)
@@ -76,6 +79,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await act(async () => root.unmount())
   host.remove()
 })
@@ -198,5 +202,59 @@ describe('SummaryPanel', () => {
     await render('a')
     await settle()
     expect(text()).not.toContain('Out of date')
+  })
+
+  test('offline with nothing kept says it cannot check, not that there is no summary, and reads again when back online', async () => {
+    const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    server.offline = true
+    await render('a')
+    await settle()
+    expect(text()).toContain("Can't check for a summary")
+    expect(text()).not.toContain('Nothing summarised yet')
+
+    onLine.mockReturnValue(true)
+    server.offline = false
+    server.stored.set('a', made('a', 'Found once back online.'))
+    await act(async () => void window.dispatchEvent(new Event('online')))
+    await settle()
+    expect(text()).toContain('Found once back online.')
+    expect(text()).not.toContain("Can't check")
+  })
+
+  test('a note the server has no summary for says so only once the server has answered', async () => {
+    await render('a')
+    await settle()
+    expect(text()).toContain('Nothing summarised yet')
+    expect(text()).not.toContain("Can't check")
+  })
+
+  test('the summary the run was handed shows when storage refuses and the server cannot be read', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    server.noReads = true
+    await render('a')
+    await settle()
+    await press('Summarise')
+    await settle()
+    await act(async () => server.posts[0].release(json(200, made('a', 'Straight from the reply.'))))
+    await settle()
+    expect(text()).toContain('Straight from the reply.')
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  test('a failure message is gone when he returns to the note', async () => {
+    await render('a')
+    await settle()
+    await press('Summarise')
+    await settle()
+    await act(async () => server.posts[0].release(json(502, { error: 'GetFlashed can’t be reached right now.' })))
+    await settle()
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('GetFlashed can’t be reached')
+    await render('b')
+    await settle()
+    await render('a')
+    await settle()
+    expect(host.querySelector('[role="alert"]')).toBeNull()
   })
 })
