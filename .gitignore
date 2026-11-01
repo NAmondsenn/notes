@@ -3,7 +3,6 @@ dist
 dev-dist
 .DS_Store
 data
-folio-server.tgz
 stable
 stable-prev
 notes-server.tgz

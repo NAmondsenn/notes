@@ -53,6 +53,12 @@ npm run dev
 
 Then open http://localhost:5173.
 
+`npm run stable` serves a finished build from a folder called `stable` (not in git) on http://localhost:4321, so it can run beside `npm run dev`. It needs that folder to exist. Make it from a build:
+
+```bash
+npm run build && rm -rf stable && cp -r dist stable
+```
+
 ## Tests
 
 ```bash
@@ -262,6 +268,10 @@ Some things do not carry into Word files: equations are written out as their for
 | `src/lib/` | Storage (IndexedDB), the picture store, the notes library, templates, sync and helpers |
 | `src/io/` | Word export and import, and reading PDFs |
 | `scripts/copy-pdfjs.mjs` | Copies the PDF reader's fonts and decoders into `public/pdfjs` before each build |
+| `scripts/make-icons.mjs` | Draws the app icons in `public/` (run by hand: `node scripts/make-icons.mjs`) |
 | `src/styles.css` | All styling, including dark mode and print |
 | `server/server.mjs` | The sync server |
+| `server/server.test.mjs` | The server's tests (`npm run test:server`) |
 | `deploy/notes.service` | systemd unit for running the server |
+| `deploy/notes-set-password` | Sets or changes the sign-in password and restarts the server |
+| `deploy/adding-a-site.md` | How to add another site to the same container and tunnel |
