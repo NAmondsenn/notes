@@ -4,7 +4,7 @@ A clean, free word processor for organised notes. It runs in any modern browser,
 
 ## What it does
 
-- **Folders and notes** in a sidebar, with folders inside folders, search across everything (showing where each note is) and a Trash you can restore from. On a computer, drag a note or a subfolder onto a folder; on a phone use the ••• menu and *Move to folder…*. When Notes is linked to Tidal, each top-level folder also has a *Flashcards* row that opens its deck.
+- **Folders and notes** in a sidebar, with folders inside folders, search across everything (showing where each note is) and a Trash you can restore from. On a computer, drag a note or a subfolder onto a folder; on a phone use the ••• menu and *Move to folder…*. When Notes is linked to Tidal (see *Linking Tidal and GetFlashed*), each top-level folder also has a *Flashcards* row that opens its deck.
 - **Pins and tags**: pin a note to the top of the sidebar; add tags under a note's title and find notes by tag from the sidebar or by searching `#tag`.
 - **Quick switcher**: ⌘O / Ctrl+O jumps to any note by typing part of its name, or starts a new one with that name.
 - **Templates**: the arrow beside *New note* offers lecture notes, Cornell notes, a revision sheet, an essay plan, a lab report and more. Any note can be saved as a template of your own (they live in a folder called *Templates*).
@@ -21,9 +21,10 @@ A clean, free word processor for organised notes. It runs in any modern browser,
 - **Pictures**: resize by dragging a corner, crop, draw or type on them, put them on the left, centre or right, and lift them out of the text to place anywhere: in front of the text, behind it, or with the text flowing around them. A guide line shows when a picture you are dragging is centred on the page or level with a margin.
 - **Titles** can be aligned left, centre or right: click the title, then use the alignment button or its shortcuts.
 - **Outline** of a note's headings, to jump between sections.
-- **Word files**: open `.docx` files, and save any note as `.docx` or as a PDF (through Print).
+- **Open and save files**: *Open a Word or PDF file…* in the sidebar menu (or *Open a file* when no note is open) makes a new note from each `.docx`, `.pdf`, `.txt` or `.md` file you pick, several at once if you like. A PDF's pages become pictures with a line under each, as above. A text or Markdown file becomes plain paragraphs, one per line, with any Markdown marks left as typed. Save any note as `.docx`, or as a PDF (through Print).
 - **Autosave** on the device, plus a one-file backup of all notes that can be restored on any device.
 - **Sync** between your devices through a small server you run yourself.
+- **Study timer**, when linked to Tidal: a small pill in the bottom-right corner starts, pauses and ends Tidal's timer for the open note's subject (its top-level folder). After steady work with the timer off, a *Studying?* card offers to start it. Top-level folders and Tidal's subjects are kept in step. See *Linking Tidal and GetFlashed*.
 - **Light and dark** appearance.
 
 ### How handwriting and free pictures behave
@@ -171,6 +172,14 @@ systemctl restart notes
 `TIDAL_URL` and `TIDAL_SYNC_KEY` together link Notes to Tidal; `FLASHCARDS_URL` and `TIDAL_SYNC_KEY` together link it to GetFlashed. Make the key once (for example with `openssl rand -hex 24`) and give the same value to all three apps. Tidal takes it as its own `TIDAL_SYNC_KEY`, and needs `FLASHCARDS_PUBLIC_URL` too if Notes is to link a folder to its deck.
 
 Leave a pair out and that link is simply off, with no error: with no `TIDAL_URL` or no `TIDAL_SYNC_KEY`, `/api/tidal` answers 404 and none of Tidal's parts show in the app; with no `FLASHCARDS_URL` or no `TIDAL_SYNC_KEY`, `/api/summary` answers 404. The server's log says `Notebooks stay in step with Tidal's subjects` on start when the Tidal link is on. `notes-set-password` keeps these lines when it changes the password.
+
+What the links give you:
+
+- **Folders are subjects.** Each top-level folder is a subject in Tidal. About every 15 seconds (sooner after a change here) the server sends Tidal the folders and makes the changes Tidal asks for, so the lists stay in step: a subject made in Tidal appears here as a new folder, a folder made here becomes a subject, and a rename or a new colour on either side reaches the other. Deleting a subject in Tidal removes its folder and subfolders here, and the notes in them go to the Trash. Subfolders never become subjects, and nor does a top-level folder called *Templates*.
+- **The Tidal pill** sits in the bottom-right corner while a note is open whose top-level folder is a subject, or while a timer is running. *Start Tidal* times that subject. While it runs the pill shows the time and the subject, with buttons to pause or resume, end the session, and switch to this note's subject; a session on another subject is ended first, so switching loses no time. Opening the pill shows today's study time against the daily goal, the latest sessions, and an *Open Tidal* link when Tidal has a public address. Typing, clicking or scrolling in Notes tells Tidal you are here, so its auto-pause does not stop a session you are working in. The pill talks to the server's `GET` and `POST /api/tidal`, which pass the request on to Tidal with the shared key.
+- **The *Studying?* card.** When the timer isn't running, steady typing, clicking, scrolling or touching in a note makes a small card offer to start the timer for the note's subject, to resume a session you paused by hand, or to pick a subject. *Not now* stops it asking for 30 minutes. It never takes the keyboard focus, and it is switched on and off, and timed, in Tidal's Settings (*Study Question*).
+- **The Flashcards row.** Each top-level folder gets a row that opens its deck in GetFlashed. It needs Tidal's `FLASHCARDS_PUBLIC_URL` as well as GetFlashed's own link to Tidal.
+- **Summaries.** `POST /api/summary` passes a note's summary request to GetFlashed (its `/internal/ai/summary`) with the shared key and returns the answer. The server takes one at a time (a second request gets 429), at most 10 MB, and never logs the note or the reply. It waits up to `FLASHCARDS_TIMEOUT_MS` for GetFlashed.
 
 ### Looking after it
 
