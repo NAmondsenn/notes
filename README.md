@@ -79,6 +79,8 @@ TIDAL_SERVER=/path/to/tidal/server/server.mjs npm run test:server
 
 Without that file those five are skipped and the rest still run.
 
+GitHub runs `npm test`, `npm run test:server` and `npm run build` (which also type-checks) on every push, from `.github/workflows/checks.yml`. It cannot reach the `tidal` repo, so the five Tidal tests are skipped there; run those on CT 109.
+
 ## Sync between devices
 
 Notes comes with a small server that serves the app and keeps your notes in step across every device you sign in on. It runs on Node 18 or newer (the container's own `nodejs` will do; the newer Node above is for building the app), has no other dependencies, and stores notes as plain files.
@@ -275,3 +277,4 @@ Some things do not carry into Word files: equations are written out as their for
 | `deploy/notes.service` | systemd unit for running the server |
 | `deploy/notes-set-password` | Sets or changes the sign-in password and restarts the server |
 | `deploy/adding-a-site.md` | How to add another site to the same container and tunnel |
+| `.github/workflows/checks.yml` | The checks GitHub runs on every push |
