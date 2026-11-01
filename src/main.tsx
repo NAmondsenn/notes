@@ -4,6 +4,10 @@ import App from './App'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import './fonts.css'
 import './styles.css'
+import { recoverPages } from './editor/pagesRecovery'
+
+// Before anything reads the setting, so a view that couldn't finish last time doesn't get another go.
+recoverPages()
 
 // When a newer version of the app has been downloaded, switch to it without
 // interrupting anyone: straight away if the page hasn't been used yet, otherwise

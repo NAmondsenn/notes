@@ -48,6 +48,7 @@ import { isMath, mathStorage } from './math'
 import { MathEditor, type MathTarget } from './MathEditor'
 import { imageFileToDataUrl, imageFiles } from './images'
 import { paginationStorage } from './paginationPlugin'
+import { clearPagesTrying, markPagesTrying, takePagesNotice } from './pagesRecovery'
 import { Toolbar } from './Toolbar'
 import { DrawBar } from '../ink/DrawBar'
 import { overlayPictures } from '../ink/export'
@@ -380,12 +381,15 @@ function NoteEditor({
     if (!editor) return
     const storage = paginationStorage(editor)
     storage.onChange = () => setSheets({ pages: storage.pages, current: storage.current })
+    storage.onSettled = clearPagesTrying
     storage.onGiveUp = () => {
+      clearPagesTrying()
       setPagesFailed(true)
       notifyRef.current('Pages view turned off: this note could not be laid out on pages.')
     }
     return () => {
       storage.onChange = null
+      storage.onSettled = null
       storage.onGiveUp = null
     }
   }, [editor, notifyRef])
@@ -396,7 +400,10 @@ function NoteEditor({
   }
 
   useLayoutEffect(() => {
+    // Left until the layout settles, so a page that never gets there starts with the view off next time.
+    if (pagesOn) markPagesTrying()
     editor?.commands.setPagesView(pagesOn)
+    if (!pagesOn) clearPagesTrying()
     pagesShown.current = pagesOn
     penY.current = null
   }, [editor, pagesOn])
@@ -410,6 +417,10 @@ function NoteEditor({
     })
     return () => cancelAnimationFrame(frame)
   })
+
+  useEffect(() => {
+    if (takePagesNotice()) notifyRef.current('Pages view is off: it stopped a note from opening last time.')
+  }, [notifyRef])
 
   const togglePages = () => {
     setPagesFailed(false)
@@ -655,7 +666,10 @@ function NoteEditor({
           </span>
           {pagesOn && (
             <span className="status-pages">
-              Page {sheets.current} of {sheets.pages}
+              <span className="status-pages-word">Page </span>
+              {sheets.current}
+              <span className="status-pages-of"> of </span>
+              {sheets.pages}
             </span>
           )}
           {!trashed && <span className={cx('status-save', saving && 'is-saving')}>{saving ? 'Saving…' : 'Saved'}</span>}

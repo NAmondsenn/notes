@@ -71,7 +71,7 @@ export function sheetLimit({ columnTop, height, inkReach, grid }: {
   columnTop: number
   /** The height of the note with no gaps in it. */
   height: number
-  /** How far handwriting reaches below the block it is anchored to. */
+  /** How far handwriting reaches below the block it is anchored to, and all the wrapped pictures end to end. */
   inkReach: number
   grid: SheetGrid
 }): number {
@@ -109,51 +109,6 @@ export interface PlacedPicture {
   bottom: number
   /** The margin that puts the picture where it belongs in that room. */
   margin: number
-}
-
-/** A float placed so far: what it takes up, and how far in from its side of the column it reaches. */
-type Taken = PlacedPicture & { side: WrappedPicture['side']; reach: number }
-
-/** How far floats still present at `y` reach in from one side. */
-function reachAt(y: number, side: WrappedPicture['side'], taken: readonly Taken[]): number {
-  return Math.max(0, ...taken.filter((float) => float.side === side && float.bottom > y).map((float) => float.reach))
-}
-
-/** The first height at or below `floor` where a float this wide has room beside those before it. */
-function roomFor(width: number, columnWidth: number, floor: number, taken: readonly Taken[]): number {
-  const free = (y: number) => reachAt(y, 'left', taken) + reachAt(y, 'right', taken) + width <= columnWidth
-  let y = floor
-  while (!free(y)) y = Math.min(...taken.map((float) => float.bottom).filter((bottom) => bottom > y))
-  return y
-}
-
-/**
- * Where wrapped pictures go, in source order, following the rules for floats: no higher than a
- * float before it, and beside those before it only if each is out of its way.
- *
- * A float takes up everything from the top of its margin to the bottom of the picture, and can't
- * overlap a gap, so its margin has to be worked out from the sheet it ends up on, not from the
- * top of a paragraph that may be sheets long.
- */
-export function placePictures(pictures: readonly WrappedPicture[], columnWidth: number, grid: SheetGrid): PlacedPicture[] {
-  const taken: Taken[] = []
-  for (const { pos, hostTop, offset, height, width, side } of pictures) {
-    const floor = Math.max(hostTop, ...taken.map((float) => float.top))
-    const room = roomFor(width, columnWidth, floor, taken)
-    let sheet = grid.sheetAt(room)
-    if (room >= grid.contentBottom(sheet)) sheet++
-    const first = sheet
-    let at = Math.max(hostTop + offset, room)
-    while (at + height > grid.contentBottom(sheet) && at > grid.contentTop(sheet)) {
-      // Text below a gap has moved down by the gap, and a picture crossing it starts the next sheet.
-      at = at >= grid.contentBottom(sheet) ? at + grid.band : grid.contentTop(sheet + 1)
-      sheet++
-    }
-    const top = sheet === first ? room : Math.max(room, grid.contentTop(sheet))
-    const bottom = at + height
-    taken.push({ pos, top, bottom, margin: at - top, side, reach: reachAt(top, side, taken) + width })
-  }
-  return taken.map(({ pos, top, bottom, margin }) => ({ pos, top, bottom, margin }))
 }
 
 export interface ChainItem {
@@ -221,6 +176,8 @@ export interface RowGap {
 }
 
 export interface TallBlock {
+  /** Its place in the note, to go through it in order with wrapped pictures. */
+  pos?: number
   /** Where the block would start: the bottom of whatever comes before it. */
   top: number
   height: number
@@ -251,24 +208,101 @@ export function rowGaps(rows: readonly Row[], grid: SheetGrid): RowGap[] {
   return gaps
 }
 
+/** A float placed so far: what it takes up, and how far in from its side of the column it reaches. */
+type Taken = PlacedPicture & { side: WrappedPicture['side']; reach: number }
+
+/** How far floats still present at `y` reach in from one side. */
+function reachAt(y: number, side: WrappedPicture['side'], taken: readonly Taken[]): number {
+  return Math.max(0, ...taken.filter((float) => float.side === side && float.bottom > y).map((float) => float.reach))
+}
+
 /**
- * Where blocks too tall for a sheet go.
- *
- * A float can't be overlapped by a table, a picture or anything else that is
- * laid out as a unit, so such a block is pushed down until it fits. If it can
- * never fit it goes past the whole chain, and takes the rest of the note with it.
- * So the gaps it runs through are left out (`omit`), one it ends inside starts
- * late (`short`), and a table gets row gaps instead (`splits`, a list for each block).
- *
- * They are worked out top-down, each from where the one before it really ends rather
- * than from where it happens to be now. Otherwise each measure could only place one.
+ * The first height at or below `floor` where a float this wide has room beside those before it.
+ * A float wider than the column has no room beside anything, and sits below everything instead.
  */
-export function tallRuns(blocks: readonly TallBlock[], grid: SheetGrid) {
+function roomFor(width: number, columnWidth: number, floor: number, taken: readonly Taken[]): number {
+  const free = (y: number) => {
+    const used = reachAt(y, 'left', taken) + reachAt(y, 'right', taken)
+    return used === 0 || used + width <= columnWidth
+  }
+  let y = floor
+  // Each step passes the bottom of a float, so there can't be more steps than floats.
+  for (let step = 0; step < taken.length && !free(y); step++) {
+    y = Math.min(...taken.map((float) => float.bottom).filter((bottom) => bottom > y))
+  }
+  return y
+}
+
+/**
+ * Where a wrapped picture goes, following the rules for floats: no higher than a float before
+ * it, and beside those before it only if each is out of its way. A float takes up everything
+ * from the top of its margin to the bottom of the picture and can't overlap a gap, so its
+ * margin is worked out from the sheet it ends up on, not from the top of its paragraph.
+ */
+function placePicture({ pos, hostTop, offset, height, width, side }: WrappedPicture, columnWidth: number, taken: readonly Taken[], grid: SheetGrid): Taken {
+  const floor = Math.max(hostTop, ...taken.map((float) => float.top))
+  const room = roomFor(width, columnWidth, floor, taken)
+  let sheet = grid.sheetAt(room)
+  if (room >= grid.contentBottom(sheet)) sheet++
+  const first = sheet
+  let at = Math.max(hostTop + offset, room)
+  for (let step = 0; step < MAX_SHEETS && at + height > grid.contentBottom(sheet) && at > grid.contentTop(sheet); step++) {
+    // Text below a gap has moved down by the gap, and a picture crossing it starts the next sheet.
+    at = at >= grid.contentBottom(sheet) ? at + grid.band : grid.contentTop(sheet + 1)
+    sheet++
+  }
+  const top = sheet === first ? room : Math.max(room, grid.contentTop(sheet))
+  return { pos, top, bottom: at + height, margin: at - top, side, reach: reachAt(top, side, taken) + width }
+}
+
+/** Where a block goes when the one before it moves: as far below it as it is now, stepping over a gap. */
+function followOn(top: number, previous: { end: number; bottom: number }, grid: SheetGrid): number {
+  const moved = top + previous.end - previous.bottom
+  if (moved === top) return top
+  const foot = grid.contentBottom(grid.sheetAt(previous.end))
+  return previous.end < foot && moved >= foot ? moved + grid.band : moved
+}
+
+interface Placement {
+  /** Gaps left out, because a block runs through them. */
+  omit: Set<number>
+  /** Gaps that start late, because a block ends inside them. */
+  short: Map<number, number>
+  /** Row gaps, a list for each block. */
+  splits: RowGap[][]
+  /** Wrapped pictures, in the order given. */
+  placed: PlacedPicture[]
+}
+
+/**
+ * Where blocks too tall for a sheet and wrapped pictures go.
+ *
+ * A float can't be overlapped by a table, a picture or anything else that is laid out as a
+ * unit, so such a block is pushed down until it fits. If it can never fit it goes past
+ * the whole chain, and takes the rest of the note with it. So the gaps it runs through are
+ * left out, one it ends inside starts late, and a table gets row gaps instead.
+ *
+ * Everything is worked out top-down, each from where the one before it really ends rather than
+ * from where it happens to be now. Otherwise each measure could only place one of them.
+ * A table also has to wait below any picture hanging over from before it.
+ */
+export function placeUnits(blocks: readonly TallBlock[], grid: SheetGrid, pictures: readonly WrappedPicture[] = [], columnWidth = 0): Placement {
   const omit = new Set<number>()
   const short = new Map<number, number>()
+  const splits: RowGap[][] = blocks.map(() => [])
+  const taken: Taken[] = []
   let previous: { end: number; bottom: number } | null = null
-  const splits = blocks.map((block): RowGap[] => {
-    const wanted: number = previous ? followOn(block.top, previous, grid) : block.top
+
+  const units = [...blocks.map((block, index) => ({ pos: block.pos ?? 0, index, block })), ...pictures.map((picture) => ({ pos: picture.pos, index: 0, picture }))]
+  for (const unit of units.sort((a, b) => a.pos - b.pos)) {
+    if ('picture' in unit && unit.picture) {
+      const moved = previous ? previous.end - previous.bottom : 0
+      taken.push(placePicture({ ...unit.picture, hostTop: unit.picture.hostTop + moved }, columnWidth, taken, grid))
+      continue
+    }
+    const { block, index } = unit as { block: TallBlock; index: number }
+    const flow = previous ? followOn(block.top, previous, grid) : block.top
+    const wanted = Math.max(flow, ...taken.filter((float) => float.bottom > flow).map((float) => float.bottom))
     const sheet = grid.sheetAt(wanted)
     const firstRow = block.rows?.[0]
     const fits = firstRow ? wanted + firstRow.bottom <= grid.contentBottom(sheet) : wanted <= grid.contentTop(sheet) + 1
@@ -279,23 +313,23 @@ export function tallRuns(blocks: readonly TallBlock[], grid: SheetGrid) {
     // Row gaps include the space left at the foot of each sheet, so the end is only known from them.
     const end = start + block.height + gaps.reduce((total, gap) => total + gap.height, 0)
     // A block's real bottom can be a fraction past the reading, and touching a gap would push it all away.
-    for (let gap = first; grid.contentBottom(gap) < end + 1; gap++) {
+    for (let gap = first; gap < first + MAX_SHEETS && grid.contentBottom(gap) < end + 1; gap++) {
       if (end + 1 < grid.contentTop(gap + 1)) short.set(gap, end + 1)
       else omit.add(gap)
     }
+    splits[index] = gaps
     previous = { end, bottom: block.bottom ?? end }
-    return gaps
-  })
-  return { omit, short, splits }
+  }
+  return { omit, short, splits, placed: taken.map(({ pos, top, bottom, margin }) => ({ pos, top, bottom, margin })) }
 }
 
-/** Where a block goes when the one before it moves: as far below it as it is now, stepping over a gap. */
-function followOn(top: number, previous: { end: number; bottom: number }, grid: SheetGrid): number {
-  const moved = top + previous.end - previous.bottom
-  if (moved === top) return top
-  const foot = grid.contentBottom(grid.sheetAt(previous.end))
-  return previous.end < foot && moved >= foot ? moved + grid.band : moved
-}
+/** Where blocks too tall for a sheet go, with no pictures to think of. */
+export const tallRuns = (blocks: readonly TallBlock[], grid: SheetGrid, pictures?: readonly WrappedPicture[], columnWidth?: number) =>
+  placeUnits(blocks, grid, pictures, columnWidth)
+
+/** Where wrapped pictures go, with no tall blocks to think of. */
+export const placePictures = (pictures: readonly WrappedPicture[], columnWidth: number, grid: SheetGrid) =>
+  placeUnits([], grid, pictures, columnWidth).placed
 
 /** Room left below a heading for the space between it and the next block. */
 const KEEP_SPACE = 12

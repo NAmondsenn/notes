@@ -194,6 +194,31 @@ describe('tallRuns', () => {
     expect(Math.max(...omit)).toBeLessThan(10)
   })
 
+  test('absurd sizes end at a hard bound', () => {
+    const started = Date.now()
+    const { omit } = tallRuns([{ top: 0, height: 1e300 }], grid)
+    expect(omit.size).toBeLessThanOrEqual(MAX_SHEETS)
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+
+  test('a picture between tables moves with the table above it', () => {
+    // Pushed past the chain, as on opening: the picture's paragraph is read from far down the note too.
+    const far = 500_000
+    const table = rows(30)
+    const blocks = [{ pos: 10, top: 400, bottom: far + 1200, height: 1200, rows: table }]
+    const pictures = [{ pos: 20, hostTop: far + 1250, offset: 12, height: 214, width: 284, side: 'right' as const }]
+    const { placed } = tallRuns(blocks, grid, pictures, 626)
+    expect(placed[0].top).toBeLessThan(5000)
+  })
+
+  test('a table waits below a wrapped picture that hangs over from the paragraph before it', () => {
+    const pictures = [{ pos: 5, hostTop: 300, offset: 12, height: 400, width: 284, side: 'right' as const }]
+    const blocks = [{ pos: 20, top: 400, height: 1400, rows: rows(35) }]
+    const { splits } = tallRuns(blocks, grid, pictures, 626)
+    // Starts at 712, below the picture, so the first sheet holds fewer rows than it would from 400.
+    expect(splits[0][0].index).toBe(Math.floor((grid.contentBottom(0) - 712) / 40))
+  })
+
   test('a table already in place is left where it is', () => {
     const first = { top: 400, height: 1400, rows: rows(35) }
     const gaps = tallRuns([first], grid).splits[0]
@@ -283,6 +308,25 @@ describe('placePictures', () => {
     const [, two, three] = placePictures([left(208, 300, 5), left(271, 300, 7), left(520, 100, 9)], 626, grid)
     expect(two.top).toBe(271)
     expect(three.top).toBe(two.bottom)
+  })
+
+  test('a picture wider than the column finishes, below whatever is there', () => {
+    const wide = { ...picture(300, 0, 200, 9), width: 640 }
+    const [alone] = placePictures([wide], 626, grid)
+    expect(alone.top).toBe(300)
+    const [first, second] = placePictures([picture(300, 0, 300, 5), wide], 626, grid)
+    expect(second.top).toBe(first.bottom)
+  })
+
+  test('a picture with no width finishes too', () => {
+    expect(placePictures([{ ...picture(300, 0, 200), width: 0 }], 626, grid)).toHaveLength(1)
+  })
+
+  test('absurd numbers from a damaged note end, at a hard bound', () => {
+    const started = Date.now()
+    const placed = placePictures([picture(300, 1e300, 200), { ...picture(1e300, 0, 200, 9), width: Number.POSITIVE_INFINITY }], 626, grid)
+    expect(placed).toHaveLength(2)
+    expect(Date.now() - started).toBeLessThan(1000)
   })
 
   test('a float cannot sit higher than one before it in the note', () => {
@@ -539,6 +583,21 @@ describe('Pagination', () => {
     expect(frames).toHaveLength(0)
   })
 
+  test('a layout that settles but moves again on every resize is stopped too', () => {
+    // Each frame ends settled, so the frame count alone would never see it, and it would run for ever.
+    const onGiveUp = vi.fn()
+    paginationStorage(editor).onGiveUp = onGiveUp
+    wrapHeight = () => 1500
+    editor.commands.setPagesView(true)
+    runFrames()
+    for (let frame = 0; frame < 1000 && !onGiveUp.mock.calls.length; frame++) {
+      wrapHeight = () => (frame % 2 ? 1500 : 2800)
+      for (const observer of observers) observer()
+      runFrames()
+    }
+    expect(onGiveUp).toHaveBeenCalledTimes(1)
+  })
+
   test('a new edit starts the count again, so a run of edits is not taken for a layout that never settles', () => {
     const onGiveUp = vi.fn()
     paginationStorage(editor).onGiveUp = onGiveUp
@@ -553,6 +612,64 @@ describe('Pagination', () => {
     // And left alone, it still gives up.
     runFrames(500)
     expect(onGiveUp).toHaveBeenCalledTimes(1)
+  })
+
+  test('an error while measuring turns the view off rather than breaking the note', () => {
+    const onGiveUp = vi.fn()
+    paginationStorage(editor).onGiveUp = onGiveUp
+    editor.commands.setPagesView(true)
+    runFrames()
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => {
+      throw new Error('no layout')
+    })
+    editor.commands.insertContent('x')
+    runFrames()
+    vi.restoreAllMocks()
+    expect(onGiveUp).toHaveBeenCalledTimes(1)
+    expect(chain.children.length).toBe(0)
+  })
+
+  test('says when a layout has settled, once', () => {
+    const onSettled = vi.fn()
+    paginationStorage(editor).onSettled = onSettled
+    editor.commands.setPagesView(true)
+    expect(onSettled).toHaveBeenCalledTimes(1)
+    editor.commands.insertContent('x')
+    runFrames()
+    expect(onSettled).toHaveBeenCalledTimes(1)
+  })
+
+  test('the chain is held to the limit while a layout settles, so a pushed block in passing does no harm', () => {
+    const onGiveUp = vi.fn()
+    paginationStorage(editor).onGiveUp = onGiveUp
+    let reads = 0
+    // Far too tall on the first read only, the way a block is when it hasn't been placed yet.
+    wrapHeight = () => (++reads === 1 ? grid.period * 400 : 300)
+    editor.commands.setPagesView(true)
+    runFrames()
+    expect(onGiveUp).not.toHaveBeenCalled()
+    expect(paginationStorage(editor).pages).toBe(1)
+  })
+
+  test('leaving a note mid-print puts print back', () => {
+    editor.commands.setPagesView(true)
+    window.dispatchEvent(new Event('beforeprint'))
+    expect(document.getElementById('pages-print')).not.toBeNull()
+    editor.destroy()
+    expect(document.getElementById('pages-print')).toBeNull()
+    expect(document.documentElement.classList.contains('pages-printing')).toBe(false)
+    editor = new Editor({ element: page.querySelector('.doc-host')!, extensions, content: NOTE })
+  })
+
+  test('a print that never says it has finished is noticed from the media query', () => {
+    let listener: ((event: { matches: boolean }) => void) | null = null
+    vi.stubGlobal('matchMedia', () => ({ addEventListener: (_: string, fn: typeof listener) => (listener = fn), removeEventListener: () => {} }))
+    editor.commands.setPagesView(true)
+    window.dispatchEvent(new Event('beforeprint'))
+    listener!({ matches: true })
+    expect(document.getElementById('pages-print')).not.toBeNull()
+    listener!({ matches: false })
+    expect(document.getElementById('pages-print')).toBeNull()
   })
 
   test('a block too tall for a sheet leaves out its gaps, and a stable note stops measuring', () => {

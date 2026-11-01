@@ -11,24 +11,32 @@ import type { Row, TallBlock } from './pagination'
  */
 const UNITS = "img:not(.wrap-float), table, h1, h2, h3, .pages-whole, .math-block, ul[data-type='taskList'] > li"
 
+/** No page nests deeper, and a walk up it must end whatever it finds. */
+const MAX_DEPTH = 200
+
 /** The distance from the top of `ancestor`. */
 export function layoutTop(el: HTMLElement, ancestor: HTMLElement): number {
   let top = 0
-  for (let at: HTMLElement | null = el; at && at !== ancestor; at = at.offsetParent as HTMLElement | null) {
+  let at: HTMLElement | null = el
+  for (let depth = 0; depth < MAX_DEPTH && at && at !== ancestor; depth++) {
     top += at.offsetTop
+    at = at.offsetParent as HTMLElement | null
   }
   return top
 }
 
 /**
- * The note's height with no gaps in it, which nothing about the gaps can inflate.
- * It takes the gaps out for a moment, inside a frame, so nothing is painted without them.
+ * Run something with the gaps taken out, for a moment inside a frame, so nothing is painted
+ * without them. Whatever it reads is as it would be with the view off, the gaps being what
+ * can inflate a block's height or move a block.
  */
-export function heightWithoutGaps(wrap: HTMLElement, dom: HTMLElement): number {
+export function withoutGaps<T>(wrap: HTMLElement, read: () => T): T {
   wrap.setAttribute('data-measuring', '')
-  const height = dom.offsetHeight
-  wrap.removeAttribute('data-measuring')
-  return height
+  try {
+    return read()
+  } finally {
+    wrap.removeAttribute('data-measuring')
+  }
 }
 
 /** The rows of a table, leaving out the gaps put between them. */
@@ -90,14 +98,14 @@ function flowTop(el: HTMLElement, page: HTMLElement): number {
 }
 
 /** The blocks too tall for a sheet, in order, with the elements they came from. */
-export function readTallBlocks(dom: HTMLElement, page: HTMLElement, contentHeight: number) {
+export function readTallBlocks(dom: HTMLElement, page: HTMLElement, contentHeight: number, position: (el: HTMLElement) => number) {
   const found: { el: HTMLElement; block: TallBlock }[] = []
   let last: HTMLElement | null = null
   for (const el of Array.from(dom.querySelectorAll<HTMLElement>(UNITS))) {
     if (last?.contains(el) || !tooTall(el, contentHeight)) continue
     last = el
     const rows = splitsByRows(el) ? naturalRows(el) : undefined
-    found.push({ el, block: { top: flowTop(el, page), height: blockHeight(el), bottom: layoutTop(el, page) + el.offsetHeight, rows } })
+    found.push({ el, block: { pos: position(el), top: flowTop(el, page), height: blockHeight(el), bottom: layoutTop(el, page) + el.offsetHeight, rows } })
   }
   return found
 }

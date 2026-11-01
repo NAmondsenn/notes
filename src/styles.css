@@ -3482,9 +3482,13 @@ kbd {
   background: none;
 }
 
-/* For a moment, to read the height of the note with no gaps in it. */
+/* For a moment, to read the note as it is with the view off. */
 .doc-wrap[data-measuring] :is(.page-gaps, .page-run, .pages-row-gap) {
   display: none !important;
+}
+
+.doc-wrap[data-measuring] .doc img {
+  max-height: none;
 }
 
 /* A float, which can't sit above the gaps, would land at the end of the chain. */
@@ -3493,9 +3497,41 @@ kbd {
   display: block;
 }
 
-/* A phone has room for the readout or the save state beside the buttons, and the word count has gone already. */
+/* On a phone the readout takes the room of the save state, which has to go on saying something,
+   or a save that fails looks like one that worked. It shrinks to a dot, and the words stay for
+   screen readers. */
 @media (max-width: 480px) {
   .status:has(.status-pages) .status-save {
-    display: none;
+    flex: none;
+    width: 8px;
+    min-width: 0;
+    height: 8px;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--line-strong);
+    text-indent: 100%;
+    white-space: nowrap;
+  }
+
+  .status:has(.status-pages) .status-save.is-saving {
+    background: var(--accent);
+    outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
   }
 }
+
+/* The narrowest phones have room for the figures alone. */
+@media (max-width: 340px) {
+  .status-pages-word {
+    display: none;
+  }
+
+  .status-pages-of {
+    font-size: 0;
+  }
+
+  .status-pages-of::after {
+    content: ' / ';
+    font-size: 12.5px;
+  }
+}
+

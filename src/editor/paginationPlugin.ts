@@ -7,17 +7,16 @@ import { WRAP_GAP, layerOf, type Overlay } from '../ink/model'
 import {
   buildChain,
   keepHeight,
-  placePictures,
+  placeUnits,
   sheetGrid,
   sheetLimit,
   sheetsFor,
-  tallRuns,
   type ChainItem,
   type RowGap,
   type WrappedPicture,
 } from './pagination'
 import { enterPrint, leavePrint, paperGrid } from './paginationPrint'
-import { heightWithoutGaps, headingHeight, layoutTop, readTallBlocks, splitsByRows, tableRows, tooTall } from './paginationLayout'
+import { headingHeight, layoutTop, readTallBlocks, splitsByRows, tableRows, tooTall, withoutGaps } from './paginationLayout'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -35,6 +34,8 @@ export interface PaginationStorage {
   onChange: (() => void) | null
   /** Called when the view has turned itself off rather than let the layout run away. */
   onGiveUp: (() => void) | null
+  /** Called the first time a layout settles after the view comes on. */
+  onSettled: (() => void) | null
 }
 
 export function paginationStorage(editor: Editor): PaginationStorage {
@@ -45,6 +46,10 @@ export function paginationStorage(editor: Editor): PaginationStorage {
 const MAX_PASSES = 4
 /** Frames in a row that may end unsettled before the layout counts as one that never will. */
 const MAX_UNSETTLED = 12
+/** A pause this long, in ms, means whatever moved the layout has stopped. */
+const RESTLESS_PAUSE = 1000
+/** Changes in a row, with no edit and hardly a pause, before the layout counts as one that won't stay put. */
+const MAX_RESTLESS = 120
 
 /** The kinds of block that are a unit whether or not they have ink on them. */
 const UNIT_NODES = new Set(['image', 'table', 'horizontalRule', 'mathBlock'])
@@ -52,6 +57,8 @@ const UNIT_NODES = new Set(['image', 'table', 'horizontalRule', 'mathBlock'])
 /** What one round of measuring decided. */
 interface Plan {
   sheets: number
+  /** Whether the note wanted more sheets than it can honestly need. */
+  over: boolean
   chain: ChainItem[]
   tables: { table: HTMLTableElement; gaps: RowGap[] }[]
   /** Where wrapped pictures go, and the elements to tell. */
@@ -170,8 +177,15 @@ class PageFlow {
   /** The sheet count last accepted. Growing past it is what the limit guards. */
   private sheets = 0
   private unsettled = 0
+  private restless = 0
+  private lastMove = 0
   private placed = ''
   private printing = false
+  /** Where the reader was, to go back to after printing. */
+  private scrollTop = 0
+  private printMedia: MediaQueryList | null = null
+  /** Until the first layout has settled. */
+  private starting = false
 
   constructor(
     private readonly view: EditorView,
@@ -185,7 +199,10 @@ class PageFlow {
       else this.stop()
     } else if (this.page && (state.doc !== previous.doc || !state.selection.eq(previous.selection))) {
       // A new edit is a new layout to settle, so the count of frames is for this one alone.
-      if (state.doc !== previous.doc) this.unsettled = 0
+      if (state.doc !== previous.doc) {
+        this.unsettled = 0
+        this.restless = 0
+      }
       this.schedule()
     }
   }
@@ -207,11 +224,15 @@ class PageFlow {
     window.addEventListener('resize', this.schedule)
     window.addEventListener('beforeprint', this.beforePrint)
     window.addEventListener('afterprint', this.afterPrint)
+    // In case a browser or a cancelled print never says it has finished.
+    this.printMedia = window.matchMedia?.('print') ?? null
+    this.printMedia?.addEventListener('change', this.onPrintMedia)
     this.observer = new ResizeObserver(this.schedule)
     this.observer.observe(dom)
     this.observer.observe(this.wrap)
     // The title and tags above the column move everything when they change height.
     for (let el = this.wrap.previousElementSibling; el; el = el.previousElementSibling) this.observer.observe(el)
+    this.starting = true
     this.run()
     // Editors share the storage, so the count may match the last note's and not count as a change.
     this.storage.onChange?.()
@@ -241,9 +262,11 @@ class PageFlow {
     window.removeEventListener('resize', this.schedule)
     window.removeEventListener('beforeprint', this.beforePrint)
     window.removeEventListener('afterprint', this.afterPrint)
+    this.printMedia?.removeEventListener('change', this.onPrintMedia)
   }
 
   destroy() {
+    this.releasePrint()
     this.teardown()
     this.page = null
   }
@@ -253,6 +276,7 @@ class PageFlow {
     const { page, wrap, grid } = this
     if (!page || !wrap || this.printing) return
     this.printing = true
+    this.scrollTop = this.canvas?.scrollTop ?? 0
     enterPrint(page, layoutTop(wrap, page) - grid.marginTop)
     this.grid = paperGrid
     this.run()
@@ -260,12 +284,29 @@ class PageFlow {
   }
 
   private readonly afterPrint = () => {
-    if (!this.printing) return
-    leavePrint(this.page!)
-    this.printing = false
-    this.grid = screenGrid
+    if (!this.releasePrint()) return
     this.run()
     this.view.dom.dispatchEvent(new Event('pages-layout'))
+    const { canvas, scrollTop } = this
+    if (!canvas) return
+    canvas.scrollTop = scrollTop
+    // Chromium can still be on the print layout at this point, which is too short to scroll that far.
+    requestAnimationFrame(() => {
+      canvas.scrollTop = scrollTop
+    })
+  }
+
+  /** Print state is on the whole document, so it can't be left behind when this note goes. */
+  private releasePrint(): boolean {
+    if (!this.printing) return false
+    if (this.page) leavePrint(this.page)
+    this.printing = false
+    this.grid = screenGrid
+    return true
+  }
+
+  private readonly onPrintMedia = (event: { matches: boolean }) => {
+    if (!event.matches) this.afterPrint()
   }
 
   private readonly schedule = () => {
@@ -284,21 +325,51 @@ class PageFlow {
     })
   }
 
-  /** Measure and apply until nothing changes, within limits that a broken layout can't get past. */
+  /**
+   * Measure and apply until nothing changes, within limits that a broken layout can't get past.
+   * Nothing in here is worth breaking a note for, so any error turns the view off.
+   */
   private run() {
     // Touching the DOM around a composition can end it, and lose what is being typed.
     if (this.view.composing || !this.view.dom.isConnected) return
+    try {
+      this.settle()
+    } catch (err) {
+      console.error(err)
+      this.giveUp()
+    }
+  }
+
+  private settle() {
     let settled = false
-    for (let pass = 0; pass < MAX_PASSES && !settled; pass++) {
+    let over = false
+    let pass = 0
+    for (; pass < MAX_PASSES && !settled; pass++) {
       const plan = this.measure()
-      if (!plan) return this.giveUp()
+      over = plan.over
       settled = !this.apply(plan)
     }
     this.unsettled = settled ? 0 : this.unsettled + 1
-    if (this.unsettled > MAX_UNSETTLED) return this.giveUp()
+    if ((settled && over) || this.unsettled > MAX_UNSETTLED || this.tooRestless(pass > 1)) return this.giveUp()
     if (this.printing) return
     if (!settled) this.schedule()
+    else if (this.starting) {
+      this.starting = false
+      this.storage.onSettled?.()
+    }
     this.publish(this.sheets, this.visibleSheet() + 1)
+  }
+
+  /**
+   * Whether the layout keeps moving with nothing to move it. Each frame can end settled and
+   * still start up again from the resize it caused, which would go on for as long as the note is open.
+   */
+  private tooRestless(moved: boolean): boolean {
+    if (!moved) return false
+    const now = performance.now()
+    this.restless = now - this.lastMove > RESTLESS_PAUSE ? 1 : this.restless + 1
+    this.lastMove = now
+    return this.restless > MAX_RESTLESS
   }
 
   private giveUp() {
@@ -307,30 +378,37 @@ class PageFlow {
     this.storage.onGiveUp?.()
   }
 
-  private measure(): Plan | null {
+  private measure(): Plan {
     const { grid, wrap, page, view } = this
     const columnTop = layoutTop(wrap!, page!)
-    const sheets = sheetsFor(columnTop + wrap!.offsetHeight, grid)
-    // The one check every way of running away has to pass. The limit comes from a height
-    // read with the gaps taken out, so no block that grows because of the gaps can raise it.
-    if (sheets > this.sheets && sheets > this.limit(columnTop)) return null
-    const tall = readTallBlocks(view.dom as HTMLElement, page!, grid.contentHeight)
-    const { omit, short, splits } = tallRuns(tall.map(({ block }) => block), grid)
+    const tall = readTallBlocks(view.dom as HTMLElement, page!, grid.contentHeight, (el) => view.posAtDOM(el, 0))
     const wrapped = this.wrappedPictures()
-    const pictures = placePictures(wrapped.map(({ picture }) => picture), wrap!.offsetWidth, grid)
+    const { omit, short, splits, placed } = placeUnits(tall.map(({ block }) => block), grid, wrapped.map(({ picture }) => picture), wrap!.offsetWidth)
+    // A float reaches past the end of the text without making anything taller.
+    const lowest = Math.max(columnTop + wrap!.offsetHeight, ...placed.map((picture) => picture.bottom))
+    const wanted = sheetsFor(lowest, grid)
+    // The one check every way of running away has to pass. The limit comes from a height read with
+    // the gaps taken out, so no block that grows because of the gaps can raise it. The chain never
+    // goes past it, even for the moment a block is out of place before it settles.
+    const sheets = wanted > this.sheets ? Math.min(wanted, this.limit(columnTop)) : wanted
     return {
       sheets,
-      chain: buildChain({ grid, columnTop, sheets, spare: !this.printing, omit, short, pictures }),
+      over: sheets < wanted,
+      chain: buildChain({ grid, columnTop, sheets, spare: !this.printing, omit, short, pictures: placed }),
       tables: tall.flatMap(({ el }, index) => (splitsByRows(el) ? [{ table: el, gaps: splits[index] }] : [])),
-      floats: wrapped.map(({ el }, index) => ({ el, margin: pictures[index].margin })),
+      floats: wrapped.map(({ el }, index) => ({ el, margin: placed[index].margin })),
     }
   }
 
   private limit(columnTop: number): number {
+    const overlay = overlayOf(this.view.state)
+    const wrappedHeight = overlay.filter(isWrapped).reduce((total, object) => total + object.h + WRAP_GAP, 0)
+    const reach = overlay.reduce((most, object) => Math.max(most, object.y + object.h), 0)
     return sheetLimit({
       columnTop,
-      height: heightWithoutGaps(this.wrap!, this.view.dom as HTMLElement),
-      inkReach: overlayOf(this.view.state).reduce((most, object) => Math.max(most, object.y + object.h), 0),
+      height: withoutGaps(this.wrap!, () => this.view.dom.offsetHeight),
+      // Wrapped pictures can stack up end to end, however little text they sit beside.
+      inkReach: reach + wrappedHeight,
       grid: this.grid,
     })
   }
@@ -361,7 +439,8 @@ class PageFlow {
         picture: {
           pos,
           hostTop: layoutTop(host, this.page!),
-          offset: Math.max(0, picture.y),
+          // A damaged note could hold anything, and this one number is all the sums below trust from it.
+          offset: Number.isFinite(picture.y) ? Math.max(0, picture.y) : 0,
           // As it is on the page, which the view may have capped, rather than as it is in the note.
           height: el.offsetHeight + WRAP_GAP,
           width: el.offsetWidth + (parseFloat(style.marginLeft) || 0) + (parseFloat(style.marginRight) || 0),
@@ -501,7 +580,7 @@ export const Pagination = Extension.create<Record<string, never>, PaginationStor
   name: 'pagination',
 
   addStorage() {
-    return { pages: 1, current: 1, onChange: null, onGiveUp: null }
+    return { pages: 1, current: 1, onChange: null, onGiveUp: null, onSettled: null }
   },
 
   addCommands() {
