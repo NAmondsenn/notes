@@ -176,6 +176,8 @@ Leave a pair out and that link is simply off, with no error: with no `TIDAL_URL`
 
 - **Back up** `/var/lib/notes`. That folder is all of your notes: `records/` holds the notes and `assets/` their pictures.
 - **Update the app**: run `npm run bundle` again, copy the new bundle in, then `rm -rf /opt/notes/dist /opt/notes/server && tar -xzf /root/notes-server.tgz -C /opt/notes --no-same-owner && systemctl restart notes`. Notes are not touched.
+  The bundle's `deploy` folder lands in `/opt/notes/deploy`; nothing reinstalls `notes-set-password` or the unit from there, so if either changed, repeat its install line from step 2 (and run `systemctl daemon-reload` after the unit).
+- **Update from CT 109**: on the home server the update path is `./deploy.sh notes` in the private `study-bench` repo. It builds the app, backs up `/opt/notes`, copies `dist`, `server` and `deploy` across, checks them, and prints the restart and rollback commands. It never restarts Notes itself. `./deploy.sh notes --dry-run` lists what it would copy and changes nothing.
 - **Storage**: Settings shows how much of the notes disk is used. To add more, grow the
   disk from the Proxmox host — for example another 5 GB:
   `pct resize <id> mp0 +5G` (this grows the filesystem too; no restart needed).
