@@ -66,20 +66,38 @@ function publish(patch: Partial<TidalSnapshot>) {
   for (const listener of [...listeners]) listener()
 }
 
-/** Takes Tidal's answer, from a poll or from a timer action. */
-export function applyTidal(next: TidalState) {
-  publish({ data: next, reachable: true, syncedAt: Date.now() })
+/*
+ * Answers can arrive out of order: a poll goes out, a Pause is made, then the poll's older answer
+ * lands. Each request takes a ticket when it is sent, and an answer older than one already taken
+ * (success or failure) is dropped, so the newest answer always wins.
+ */
+let sent = 0
+let answered = 0
+/** Take one just before a request to Tidal goes out, and hand it to `applyTidal` with the answer. */
+export function tidalTicket(): number {
+  return ++sent
+}
+function isLatest(ticket: number): boolean {
+  if (ticket <= answered) return false
+  answered = ticket
+  return true
+}
+
+/** Takes Tidal's answer, from a poll or from a timer action. Without a ticket it counts as the newest. */
+export function applyTidal(next: TidalState, ticket: number = tidalTicket()) {
+  if (isLatest(ticket)) publish({ data: next, reachable: true, syncedAt: Date.now() })
 }
 
 async function load() {
+  const ticket = tidalTicket()
   try {
     const res = await serverFetch('/tidal')
-    if (!res) return publish({ data: null })
-    if (res.ok) applyTidal(await res.json())
-    else publish(res.status === 401 || res.status === 404 ? { reachable: false, data: null } : { reachable: false })
+    if (!res) return isLatest(ticket) && publish({ data: null })
+    if (res.ok) applyTidal(await res.json(), ticket)
+    else if (isLatest(ticket)) publish(res.status === 401 || res.status === 404 ? { reachable: false, data: null } : { reachable: false })
   } catch {
     // Offline: keep showing what we had.
-    publish({ reachable: false })
+    if (isLatest(ticket)) publish({ reachable: false })
   }
 }
 

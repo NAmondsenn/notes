@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ExternalLink, Pause, Play, Repeat, Square, Timer } from 'lucide-react'
 import { serverFetch } from '../lib/sync'
-import { useTidal, type TidalSubject } from '../lib/tidal'
+import { tidalTicket, useTidal, type TidalSubject } from '../lib/tidal'
 import type { Notebook } from '../lib/types'
 import { cx, useLatest } from '../lib/util'
 import { StudyPrompt, isTemplates, useStudyPrompt } from './StudyPrompt'
@@ -50,9 +50,10 @@ export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; 
       const t = latest.current?.timer
       if (!t?.active || (t.paused && !t.idle) || Date.now() - sentAt.current < 30_000) return
       sentAt.current = Date.now()
+      const ticket = tidalTicket()
       serverFetch('/tidal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'activity' }) })
         .then(async (res) => {
-          if (res?.ok) apply(await res.json())
+          if (res?.ok) apply(await res.json(), ticket)
         })
         .catch(() => {})
     }
@@ -90,6 +91,7 @@ export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; 
   const act = async (action: string, extra: Record<string, unknown> = {}, quiet = false): Promise<boolean> => {
     setBusy(true)
     setError('')
+    const ticket = tidalTicket()
     try {
       const res = await serverFetch('/tidal', {
         method: 'POST',
@@ -98,7 +100,7 @@ export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; 
       })
       if (!res) return false
       const body = await res.json().catch(() => ({}))
-      if (res.ok) apply(body)
+      if (res.ok) apply(body, ticket)
       else if (!quiet) setError(body.error ?? 'Tidal didn’t answer.')
       return res.ok
     } catch {

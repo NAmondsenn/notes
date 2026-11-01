@@ -129,6 +129,71 @@ describe('useTidal', () => {
   })
 })
 
+describe('answers that arrive out of order', () => {
+  const paused = (idle: boolean) => state({ timer: { active: true, paused: true, idle, elapsedMs: 90_000, source: 'notes', detail: null, subject: null } })
+  const later = () => {
+    let settle!: (res: Response) => void
+    let fail!: (error: Error) => void
+    const promise = new Promise<Response>((resolve, reject) => { settle = resolve; fail = reject })
+    return { promise, settle, fail }
+  }
+  const poll = async () => act(async () => void (await vi.advanceTimersByTimeAsync(10_000)))
+
+  test('an older poll answering after a newer one changes nothing', async () => {
+    const seen = { current: null as ReturnType<typeof mod.useTidal> | null }
+    fetchMock.mockResolvedValueOnce(answer(paused(true)))
+    await mount(seen)
+    const slow = later()
+    fetchMock.mockReturnValueOnce(slow.promise)   // the poll sent just before a Pause
+    await poll()
+    fetchMock.mockResolvedValueOnce(answer(paused(false)))   // the poll after it
+    await poll()
+    expect(seen.current?.data?.timer.idle).toBe(false)
+    await act(async () => slow.settle(answer(paused(true))))
+    expect(seen.current?.data?.timer.idle).toBe(false)
+    expect(seen.current?.reachable).toBe(true)
+  })
+
+  test('an older failure after a newer answer leaves it reachable, and a newest failure does not', async () => {
+    const seen = { current: null as ReturnType<typeof mod.useTidal> | null }
+    fetchMock.mockResolvedValueOnce(answer(paused(true)))
+    await mount(seen)
+    const slow = later()
+    fetchMock.mockReturnValueOnce(slow.promise)
+    await poll()
+    fetchMock.mockResolvedValueOnce(answer(paused(false)))
+    await poll()
+    await act(async () => slow.fail(new Error('reset')))
+    expect(seen.current?.reachable).toBe(true)
+    expect(seen.current?.data?.timer.idle).toBe(false)
+
+    // The other way round: the newer poll fails, the older one answers late.
+    const slower = later()
+    fetchMock.mockReturnValueOnce(slower.promise)
+    await poll()
+    fetchMock.mockResolvedValueOnce(failure(502))
+    await poll()
+    expect(seen.current?.reachable).toBe(false)
+    await act(async () => slower.settle(answer(paused(true))))
+    expect(seen.current?.reachable).toBe(false)
+    expect(seen.current?.data?.timer.idle).toBe(false)
+  })
+
+  test('an action answered after a newer poll is dropped; one without a ticket counts as the newest', async () => {
+    const seen = { current: null as ReturnType<typeof mod.useTidal> | null }
+    fetchMock.mockResolvedValueOnce(answer(paused(true)))
+    await mount(seen)
+    const ticket = mod.tidalTicket()   // an action goes out ...
+    fetchMock.mockResolvedValueOnce(answer(paused(false)))
+    await poll()   // ... a poll sent after it is answered first ...
+    await act(async () => seen.current!.apply(paused(true), ticket))   // ... then the action's answer arrives
+    expect(seen.current?.data?.timer.idle).toBe(false)
+    const next = paused(true)
+    await act(async () => seen.current!.apply(next))
+    expect(seen.current?.data).toBe(next)
+  })
+})
+
 describe('flashcardsHref', () => {
   test('is the deck link for a subject with a deck, once Tidal answers', () => {
     expect(mod.flashcardsHref(state(), true, 'maths')).toBe('https://flashcards.example.test/#/deck/deck-1')
