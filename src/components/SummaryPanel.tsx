@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { Editor } from '@tiptap/core'
 import { X } from 'lucide-react'
 import type { Library } from '../lib/library'
 import { useSyncState } from '../lib/sync'
+import type { SyncState } from '../lib/sync'
 import { cachedSummary, collectImages, hasPictures, hashText, loadSummary, requestSummary } from '../lib/summary'
 import type { NoteSummary } from '../lib/summary'
-import { RunFailure, clearFailure, getRunState, startRun, subscribe } from '../lib/summaryRuns'
+import { RunFailure, dismissFailure, getRunState, startRun, subscribe } from '../lib/summaryRuns'
 import type { NoteMeta } from '../lib/types'
 import { formatDateTime, useLatest } from '../lib/util'
 
@@ -27,6 +28,8 @@ export interface SummaryRun {
   /** What is happening to this note's summary now, or null when idle. */
   step: string | null
   error: string | null
+  /** Closes the failure message (a refusal too). */
+  dismiss: () => void
   /** Bumps whenever a run ends, so the panel reads the stored summary again. */
   finished: number
   /** The summary this note's last run was given, if that is the latest run. */
@@ -45,8 +48,6 @@ export function useSummaryRun(noteId: string, editor: Editor | null, flush: () =
 
   // The refusal is about whatever was running; once that ends, it no longer applies.
   useEffect(() => setRefused(null), [finished])
-  // A failure belongs to the visit in which it happened: leaving the note ends it.
-  useEffect(() => () => clearFailure(noteId), [noteId])
 
   const start = useCallback(() => {
     if (!editor || editor.isDestroyed) return
@@ -68,7 +69,11 @@ export function useSummaryRun(noteId: string, editor: Editor | null, flush: () =
 
   return {
     step: active?.noteId === noteId ? active.step : null,
-    error: refused ?? (failed?.noteId === noteId ? failed.error : null),
+    error: refused ?? failed[noteId] ?? null,
+    dismiss: () => {
+      setRefused(null)
+      dismissFailure(noteId)
+    },
     finished,
     made: result?.noteId === noteId ? result.summary : null,
     start,
@@ -78,32 +83,29 @@ export function useSummaryRun(noteId: string, editor: Editor | null, flush: () =
 /** What is known about the note's stored summary: still asking, the server has none, or it could not be asked. */
 type Stored = { noteId: string; summary: NoteSummary | null; status: 'loading' | 'known' | 'unknown' }
 
+/** The later of two summaries; either may be missing. */
+function newer(a: NoteSummary | null, b: NoteSummary | null): NoteSummary | null {
+  return a && b ? (b.at > a.at ? b : a) : (a ?? b)
+}
+
 /**
  * The note's stored summary: what was kept here at once, then what the server has, now, after every
- * run, and when the connection comes back. The summary a run was handed stands in when the server
- * can't be asked and nothing is kept.
+ * run, when the connection comes back, and when the sign-in state changes. The summary a run was
+ * handed stands in when the server can't be asked, unless a later one is kept.
  */
-function useStoredSummary(noteId: string, finished: number, online: boolean, made: NoteSummary | null): Stored {
+function useStoredSummary(noteId: string, finished: number, online: boolean, sync: SyncState, made: NoteSummary | null): Stored {
   const [stored, setStored] = useState<Stored>(() => ({ noteId, summary: cachedSummary(noteId), status: 'loading' }))
-  const seenRun = useRef(finished)
   const madeRef = useLatest(made)
   useEffect(() => {
-    // A read after a run is not a reason to forget that run's failure; any other read is.
-    const afterRun = seenRun.current !== finished
-    seenRun.current = finished
     const controller = new AbortController()
-    const kept = cachedSummary(noteId) ?? madeRef.current
+    const kept = newer(cachedSummary(noteId), madeRef.current)
     setStored((was) => ({ noteId, summary: kept, status: was.noteId === noteId ? was.status : 'loading' }))
     void loadSummary(noteId, controller.signal).then((found) => {
       if (controller.signal.aborted) return
-      if (found === undefined) setStored({ noteId, summary: kept, status: 'unknown' })
-      else {
-        setStored({ noteId, summary: found, status: 'known' })
-        if (!afterRun) clearFailure(noteId)
-      }
+      setStored({ noteId, summary: found === undefined ? kept : found, status: found === undefined ? 'unknown' : 'known' })
     })
     return () => controller.abort()
-  }, [noteId, finished, online, madeRef])
+  }, [noteId, finished, online, sync, madeRef])
   return stored.noteId === noteId ? stored : { noteId, summary: cachedSummary(noteId), status: 'loading' }
 }
 
@@ -129,7 +131,7 @@ export function SummaryPanel({
 }) {
   const sync = useSyncState()
   const online = useOnline()
-  const { summary, status } = useStoredSummary(note.id, run.finished, online, run.made)
+  const { summary, status } = useStoredSummary(note.id, run.finished, online, sync, run.made)
   const outOfDate = summary != null && hashText(note.text) !== summary.textHash
   const reason = whyNot(note, editor, sync, online)
 
@@ -158,7 +160,11 @@ export function SummaryPanel({
         ) : status === 'known' ? (
           <p className="outline-empty">Nothing summarised yet. A summary reads the text, pictures and handwriting in this note.</p>
         ) : status === 'unknown' ? (
-          <p className="outline-empty">Can't check for a summary right now. It is checked again when the connection is back.</p>
+          <p className="outline-empty">
+            {online
+              ? "Can't check for a summary from the server right now (not signed in, or it can't be reached). It is checked again when that changes."
+              : "Can't check for a summary while you're offline. It is checked again when you're back online."}
+          </p>
         ) : null}
         {run.step && (
           <p className="summary-meta" role="status">
@@ -166,9 +172,12 @@ export function SummaryPanel({
           </p>
         )}
         {run.error && (
-          <p className="summary-error" role="alert">
-            {run.error}
-          </p>
+          <div className="summary-error" role="alert">
+            <p>{run.error}</p>
+            <button type="button" className="icon-btn" aria-label="Dismiss message" onClick={run.dismiss}>
+              <X size={14} />
+            </button>
+          </div>
         )}
         {reason && <p className="summary-meta">{reason}</p>}
         <button type="button" className="btn is-primary summary-go" disabled={reason != null || run.step != null} onClick={run.start}>

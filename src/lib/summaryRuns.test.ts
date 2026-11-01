@@ -31,7 +31,7 @@ beforeEach(async () => {
 
 describe('summaryRuns', () => {
   test('a run is idle, then active with its step, then done', async () => {
-    expect(runs.getRunState()).toEqual({ active: null, failed: null, finished: 0, result: null })
+    expect(runs.getRunState()).toEqual({ active: null, failed: {}, finished: 0, result: null })
     const a = held()
     expect(runs.startRun('a', 'Reading pictures…', a.job)).toBe('started')
     expect(runs.getRunState().active).toEqual({ noteId: 'a', step: 'Reading pictures…' })
@@ -39,7 +39,7 @@ describe('summaryRuns', () => {
     expect(runs.getRunState().active).toEqual({ noteId: 'a', step: 'Summarising…' })
     a.finish()
     await settle()
-    expect(runs.getRunState()).toEqual({ active: null, failed: null, finished: 1, result: null })
+    expect(runs.getRunState()).toEqual({ active: null, failed: {}, finished: 1, result: null })
   })
 
   test('the job starts at once, and subscribers hear about each change', async () => {
@@ -70,15 +70,21 @@ describe('summaryRuns', () => {
     expect(runs.startRun('b', 'Go', b.job)).toBe('started')
   })
 
-  test('a failure is kept for its note until the next run starts', async () => {
+  test('a failure is kept for its note until a new run for that note starts', async () => {
     const a = held()
     runs.startRun('a', 'Go', a.job)
     a.fail(new runs.RunFailure('GetFlashed is down.'))
     await settle()
-    expect(runs.getRunState().failed).toEqual({ noteId: 'a', error: 'GetFlashed is down.' })
+    expect(runs.getRunState().failed).toEqual({ a: 'GetFlashed is down.' })
     expect(runs.getRunState().active).toBeNull()
-    runs.startRun('b', 'Go', held().job)
-    expect(runs.getRunState().failed).toBeNull()
+    // Another note's run doesn't touch it; a new run for the same note does.
+    const b = held()
+    runs.startRun('b', 'Go', b.job)
+    expect(runs.getRunState().failed).toEqual({ a: 'GetFlashed is down.' })
+    b.finish()
+    await settle()
+    runs.startRun('a', 'Go', held().job)
+    expect(runs.getRunState().failed).toEqual({})
   })
 
   test('an unexpected error shows a plain message, not the error', async () => {
@@ -86,7 +92,7 @@ describe('summaryRuns', () => {
     runs.startRun('a', 'Go', a.job)
     a.fail(new Error('secret internals'))
     await settle()
-    expect(runs.getRunState().failed?.error).toBe('The summary could not be made. Try again.')
+    expect(runs.getRunState().failed.a).toBe('The summary could not be made. Try again.')
   })
 
   test('only closing the page aborts it', async () => {
@@ -98,7 +104,7 @@ describe('summaryRuns', () => {
     expect(a.signal().aborted).toBe(true)
     a.fail(new DOMException('aborted', 'AbortError'))
     await settle()
-    expect(runs.getRunState()).toEqual({ active: null, failed: null, finished: 1, result: null })
+    expect(runs.getRunState()).toEqual({ active: null, failed: {}, finished: 1, result: null })
   })
 
   test('a step from an earlier run cannot disturb a later one', async () => {
@@ -121,14 +127,32 @@ describe('summaryRuns', () => {
     expect(runs.getRunState().result).toBeNull()
   })
 
-  test('a failure can be cleared for its own note only', async () => {
+  test('a failure is dismissed for its own note only, and each note keeps its own', async () => {
     const a = held()
     runs.startRun('a', 'Go', a.job)
-    a.fail(new runs.RunFailure('GetFlashed is down.'))
+    a.fail(new runs.RunFailure('A is down.'))
     await settle()
-    runs.clearFailure('b')
-    expect(runs.getRunState().failed?.noteId).toBe('a')
-    runs.clearFailure('a')
-    expect(runs.getRunState().failed).toBeNull()
+    const b = held()
+    runs.startRun('b', 'Go', b.job)
+    b.fail(new runs.RunFailure('B is down.'))
+    await settle()
+    expect(runs.getRunState().failed).toEqual({ a: 'A is down.', b: 'B is down.' })
+    runs.dismissFailure('c')
+    expect(Object.keys(runs.getRunState().failed)).toEqual(['a', 'b'])
+    runs.dismissFailure('a')
+    expect(runs.getRunState().failed).toEqual({ b: 'B is down.' })
+  })
+
+  test('dismissing during another note\'s run is not undone when that run ends', async () => {
+    const a = held()
+    runs.startRun('a', 'Go', a.job)
+    a.fail(new runs.RunFailure('A is down.'))
+    await settle()
+    const b = held()
+    runs.startRun('b', 'Go', b.job)
+    runs.dismissFailure('a')
+    b.fail(new runs.RunFailure('B is down.'))
+    await settle()
+    expect(runs.getRunState().failed).toEqual({ b: 'B is down.' })
   })
 })

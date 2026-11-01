@@ -15,8 +15,11 @@ const GENERIC = 'The summary could not be made. Try again.'
 export interface RunState {
   /** The run in progress, and what it is doing. */
   active: { noteId: string; step: string } | null
-  /** How the last run ended, if it failed. It stays until the next run starts. */
-  failed: { noteId: string; error: string } | null
+  /**
+   * Why each note's last run failed. A failure stays until he dismisses it or starts another run
+   * for that note, however much he moves about meanwhile; it is not kept past a reload.
+   */
+  failed: Record<string, string>
   /** Goes up whenever a run ends, so a panel knows to read the stored summary again. */
   finished: number
   /** The summary the last run was given, so a panel has it even if it can't read it back from the server. */
@@ -25,9 +28,14 @@ export interface RunState {
 
 type Job = (setStep: (step: string) => void, signal: AbortSignal) => Promise<NoteSummary | void>
 
-let state: RunState = { active: null, failed: null, finished: 0, result: null }
+let state: RunState = { active: null, failed: {}, finished: 0, result: null }
 let controller: AbortController | null = null
 const listeners = new Set<() => void>()
+
+function withoutKey(failed: RunState['failed'], noteId: string): RunState['failed'] {
+  const { [noteId]: _gone, ...rest } = failed
+  return rest
+}
 
 function update(next: Partial<RunState>) {
   state = { ...state, ...next }
@@ -53,28 +61,29 @@ export function startRun(noteId: string, firstStep: string, job: Job): 'started'
   if (state.active) return state.active.noteId === noteId ? 'running' : 'busy'
   const mine = new AbortController()
   controller = mine
-  update({ active: { noteId, step: firstStep }, failed: null, result: null })
+  update({ active: { noteId, step: firstStep }, failed: withoutKey(state.failed, noteId), result: null })
   const setStep = (step: string) => {
     if (controller === mine) update({ active: { noteId, step } })
   }
   void (async () => {
-    let failed: RunState['failed'] = null
+    let failure: string | null = null
     let result: RunState['result'] = null
     try {
       const summary = await job(setStep, mine.signal)
       if (summary) result = { noteId, summary }
     } catch (err) {
-      if (!mine.signal.aborted) failed = { noteId, error: err instanceof RunFailure ? err.message : GENERIC }
+      if (!mine.signal.aborted) failure = err instanceof RunFailure ? err.message : GENERIC
     }
     controller = null
-    update({ active: null, failed, result, finished: state.finished + 1 })
+    // Read now, not before the job: he may have dismissed another note's failure while it ran.
+    update({ active: null, failed: failure ? { ...state.failed, [noteId]: failure } : state.failed, result, finished: state.finished + 1 })
   })()
   return 'started'
 }
 
-/** Forgets how a run for this note failed, once the message has been seen or is out of place. */
-export function clearFailure(noteId: string) {
-  if (state.failed?.noteId === noteId) update({ failed: null })
+/** He has read the failure and closed it. */
+export function dismissFailure(noteId: string) {
+  if (noteId in state.failed) update({ failed: withoutKey(state.failed, noteId) })
 }
 
 /** Closing the page is the only thing that stops a run. */

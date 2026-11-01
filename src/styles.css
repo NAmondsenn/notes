@@ -2357,10 +2357,18 @@ textarea {
 }
 
 .summary-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
   margin: 0 10px;
   font-size: 13px;
   line-height: 1.45;
   color: var(--danger);
+}
+
+.summary-error p {
+  flex: 1;
+  margin: 0;
 }
 
 .summary-go {

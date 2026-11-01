@@ -15,19 +15,33 @@ const server = vi.hoisted(() => ({
   offline: false,
   // Reads fail but making a summary works: the server is reachable only for the one request.
   noReads: false,
+  // What the sign-in state is, and who wants to hear when it changes.
+  sync: 'synced' as string,
+  listeners: new Set<() => void>(),
 }))
 const json = (status: number, body: unknown) => ({ ok: status < 400, status, type: 'basic', json: async () => body }) as Response
-vi.mock('../lib/sync', () => ({
-  useSyncState: () => 'synced',
-  syncNow: vi.fn(),
-  serverFetch: (path: string, init?: RequestInit) => {
+vi.mock('../lib/sync', async () => {
+  const { useSyncExternalStore } = await import('react')
+  return {
+    useSyncState: () =>
+      useSyncExternalStore(
+        (fn) => {
+          server.listeners.add(fn)
+          return () => server.listeners.delete(fn)
+        },
+        () => server.sync,
+      ),
+    syncNow: vi.fn(),
+    serverFetch: (path: string, init?: RequestInit) => {
+    if (server.sync !== 'synced') return Promise.resolve(null)
     if (server.offline || (server.noReads && init?.method !== 'POST')) return Promise.reject(new TypeError('Failed to fetch'))
     const url = new URL(path, 'http://x')
     const noteId = url.searchParams.get('note') ?? ''
     if (init?.method === 'POST') return new Promise<Response>((release) => server.posts.push({ query: url.searchParams, release }))
     return Promise.resolve(server.stored.has(noteId) ? json(200, server.stored.get(noteId)) : json(404, { error: 'none' }))
-  },
-}))
+    },
+  }
+})
 vi.mock('../ink/export', () => ({ overlayPictures: () => [] }))
 vi.mock('../ink/extension', () => ({ overlayOf: () => [] }))
 
@@ -45,15 +59,17 @@ for (const id of ['a', 'b']) {
 }
 
 /** One open note: keyed by id like NoteView is, so changing the id throws the old tree away. */
-function Open({ id }: { id: string }) {
+function Open({ id, epoch, shown }: { id: string; epoch: number; shown: boolean }) {
   function Inner() {
+    // The run hook lives in the note view and stays; only the panel can be closed.
     const run = mod.useSummaryRun(id, editor, flush, lib)
-    return createElement(mod.SummaryPanel, { note: notes[id], editor, run, onClose: () => {} })
+    return shown ? createElement(mod.SummaryPanel, { note: notes[id], editor, run, onClose: () => {} }) : null
   }
-  return createElement(Inner, { key: id })
+  return createElement(Inner, { key: `${id}/${epoch}` })
 }
 
-const render = (id: string) => act(async () => root.render(createElement(Open, { id })))
+/** `epoch` changes make the same note's view be built again, as a change from another device does. */
+const render = (id: string, epoch = 0, shown = true) => act(async () => root.render(createElement(Open, { id, epoch, shown })))
 const text = () => host.textContent ?? ''
 const press = (label: string) =>
   act(async () => {
@@ -72,6 +88,7 @@ beforeEach(async () => {
   server.stored.clear()
   server.offline = false
   server.noReads = false
+  server.sync = 'synced'
   mod = await import('./SummaryPanel')
   host = document.createElement('div')
   document.body.append(host)
@@ -243,18 +260,110 @@ describe('SummaryPanel', () => {
     expect(host.querySelector('[role="alert"]')).toBeNull()
   })
 
-  test('a failure message is gone when he returns to the note', async () => {
+  /** Runs a summary for the open note and has the server refuse it. */
+  async function fail(message = 'GetFlashed can’t be reached right now.') {
+    await press('Summarise')
+    await settle()
+    await act(async () => server.posts[server.posts.length - 1].release(json(502, { error: message })))
+    await settle()
+  }
+  const alertText = () => host.querySelector('[role="alert"]')?.textContent ?? null
+
+  test('a failure that ends while he is in another note is shown, and stays, when he returns', async () => {
     await render('a')
     await settle()
     await press('Summarise')
     await settle()
-    await act(async () => server.posts[0].release(json(502, { error: 'GetFlashed can’t be reached right now.' })))
-    await settle()
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('GetFlashed can’t be reached')
     await render('b')
     await settle()
+    await act(async () => server.posts[0].release(json(502, { error: 'GetFlashed can’t be reached right now.' })))
+    await settle()
+    expect(alertText()).toBeNull() // not note b's
     await render('a')
     await settle()
-    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(alertText()).toContain('GetFlashed can’t be reached')
+    // Neither a read, nor leaving again, nor a rebuilt view clears it.
+    await render('b')
+    await render('a')
+    await settle()
+    expect(alertText()).toContain('GetFlashed can’t be reached')
+  })
+
+  test('a failure that ends while the panel is closed is there when it opens', async () => {
+    await render('a')
+    await settle()
+    await press('Summarise')
+    await settle()
+    await render('a', 0, false)
+    await act(async () => server.posts[0].release(json(502, { error: 'GetFlashed can’t be reached right now.' })))
+    await settle()
+    await render('a', 0, true)
+    await settle()
+    expect(alertText()).toContain('GetFlashed can’t be reached')
+  })
+
+  test('a failure survives the note view being rebuilt by a change from another device', async () => {
+    await render('a')
+    await settle()
+    await fail()
+    expect(alertText()).toContain('GetFlashed can’t be reached')
+    await render('a', 1)
+    await settle()
+    expect(alertText()).toContain('GetFlashed can’t be reached')
+  })
+
+  test('dismissing a failure clears it, and it stays cleared', async () => {
+    await render('a')
+    await settle()
+    await fail()
+    await act(async () => void (host.querySelector('[aria-label="Dismiss message"]') as HTMLElement).click())
+    expect(alertText()).toBeNull()
+    await render('b')
+    await render('a')
+    await settle()
+    expect(alertText()).toBeNull()
+  })
+
+  test('a new run for the note clears its failure', async () => {
+    await render('a')
+    await settle()
+    await fail()
+    expect(alertText()).not.toBeNull()
+    await press('Summarise')
+    await settle()
+    expect(alertText()).toBeNull()
+    expect(text()).toContain('Summarising…')
+  })
+
+  test('the summary a run was handed is shown over an older one kept, when storage refuses the new one', async () => {
+    server.noReads = true
+    localStorage.setItem('folio.summary.a', JSON.stringify({ ...made('a', 'Kept, older.'), at: 1 }))
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    await render('a')
+    await settle()
+    expect(text()).toContain('Kept, older.')
+    await press('Refresh')
+    await settle()
+    await act(async () => server.posts[0].release(json(200, { ...made('a', 'Returned, newer.'), at: 9 })))
+    await settle()
+    expect(text()).toContain('Returned, newer.')
+    expect(text()).not.toContain('Kept, older.')
+  })
+
+  test('when the server cannot be asked and he is online, it says why in general terms, and reads again when he signs in', async () => {
+    server.sync = 'locked'
+    server.stored.set('a', made('a', 'Found after signing in.'))
+    await render('a')
+    await settle()
+    expect(text()).toContain("Can't check for a summary from the server")
+    expect(text()).not.toContain("you're offline")
+    expect(text()).not.toContain('Nothing summarised yet')
+    server.sync = 'synced'
+    await act(async () => server.listeners.forEach((fn) => fn()))
+    await settle()
+    expect(text()).toContain('Found after signing in.')
+    expect(text()).not.toContain("Can't check")
   })
 })
