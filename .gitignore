@@ -9,3 +9,4 @@ stable-prev
 notes-server.tgz
 test-results
 playwright-report
+public/pdfjs/
