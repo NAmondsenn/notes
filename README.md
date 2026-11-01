@@ -82,7 +82,13 @@ useradd --system --home /var/lib/notes --create-home --shell /usr/sbin/nologin n
 mkdir -p /opt/notes && tar -xzf /root/notes-server.tgz -C /opt/notes --no-same-owner
 ```
 
-Choose a long password (at least 8 characters, without `"` or `\`). This asks for it without showing it, and saves it where only root can read it:
+Install the password script, which you will want if you ever forget the password (see below):
+
+```bash
+install -m 700 /opt/notes/deploy/notes-set-password /usr/local/sbin/
+```
+
+Choose a long password (at least 8 characters, without `"` or `\`). This asks for it without showing it, and saves it where only root can read it. It starts a new `/etc/notes.env`, so use it only now; to change the password later, use `notes-set-password`, which keeps the file's other lines:
 
 ```bash
 read -rsp 'Notes password: ' P && install -m 600 /dev/null /etc/notes.env && printf 'NOTES_PASSWORD="%s"\n' "$P" > /etc/notes.env; unset P
@@ -130,8 +136,10 @@ never block it. On the container:
 notes-set-password
 ```
 
-(Or edit `/etc/notes.env` and `systemctl restart notes`.) Every device is then signed out and
-asks for the new password, and any sign-in timeout is cleared. Your notes are not touched.
+It asks for the new password twice (without showing it) and restarts Notes. Every device is then
+signed out and asks for the new password, and any sign-in timeout is cleared. It changes only the
+password: the other lines of `/etc/notes.env` (the Tidal and GetFlashed settings) are kept, and your
+notes are not touched. (Or edit `/etc/notes.env` yourself and run `systemctl restart notes`.)
 
 Wrong passwords are rate-limited: after five wrong tries from one place, sign-in is paused for
 a minute, and the wait doubles with each further try (up to an hour). A correct password clears
