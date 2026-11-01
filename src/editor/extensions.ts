@@ -23,6 +23,7 @@ import { Anchors, NoteDocument } from '../ink/extension'
 import { isDark } from '../lib/color'
 import { Find } from './find'
 import { MathBlock, MathInline } from './math'
+import { Pagination } from './paginationPlugin'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -178,6 +179,7 @@ const Shortcuts = Extension.create({
 export const extensions = [
   NoteDocument,
   Anchors,
+  Pagination,
   StarterKit.configure({ document: false, heading: { levels: [1, 2, 3] } }),
   Underline,
   Link.configure({

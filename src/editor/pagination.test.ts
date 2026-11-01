@@ -1,0 +1,439 @@
+// @vitest-environment jsdom
+import { Editor, type JSONContent } from '@tiptap/core'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { extensions } from './extensions'
+import {
+  MAX_SHEETS,
+  buildChain,
+  keepHeight,
+  rowGaps,
+  sheetGrid,
+  sheetLimit,
+  sheetsFor,
+  tallRuns,
+} from './pagination'
+import { layoutTop, paginationStorage } from './paginationPlugin'
+
+const grid = sheetGrid()
+
+describe('sheetGrid', () => {
+  test('is A4 at 96 dpi with Word margins, by default', () => {
+    expect(grid.contentHeight).toBe(930.52)
+    expect(grid.marginTop).toBe(96)
+    expect(grid.period).toBe(1147)
+    expect(grid.contentTop(1)).toBe(1243)
+    expect(grid.contentBottom(0)).toBeCloseTo(1026.52)
+  })
+
+  test('takes other sizes, so print can use the same sums', () => {
+    const paper = sheetGrid({ height: 1122.52, gap: 0 })
+    expect(paper.period).toBe(1122.52)
+    expect(paper.contentBottom(0)).toBeCloseTo(1026.52)
+    expect(paper.contentHeight).toBe(930.52)
+  })
+
+  test('a point in the gap between sheets belongs to the next sheet', () => {
+    expect(grid.sheetAt(0)).toBe(0)
+    expect(grid.sheetAt(1122)).toBe(0)
+    expect(grid.sheetAt(1124)).toBe(1)
+    expect(grid.sheetAt(-500)).toBe(0)
+  })
+})
+
+describe('sheetsFor', () => {
+  test('empty document is one page', () => {
+    expect(sheetsFor(0, grid)).toBe(1)
+    expect(sheetsFor(208, grid)).toBe(1)
+    expect(buildChain({ grid, columnTop: 208, sheets: sheetsFor(208, grid) })).toHaveLength(2)
+  })
+
+  test('counts the sheet the bottom lands on', () => {
+    expect(sheetsFor(1026, grid)).toBe(1)
+    expect(sheetsFor(1300, grid)).toBe(2)
+    expect(sheetsFor(grid.period * 4 + 100, grid)).toBe(5)
+  })
+})
+
+describe('buildChain', () => {
+  test('puts a gap at the foot of every sheet, and one spare past the last', () => {
+    const chain = buildChain({ grid, columnTop: 200, sheets: 2 })
+    expect(chain.map((item) => item.sheet)).toEqual([0, 1, 2])
+    expect(chain[0].spacer).toBeCloseTo(1026.52 - 200)
+    expect(chain[1].spacer).toBeCloseTo(930.52)
+    expect(chain[0].gap).toBeCloseTo(216.48)
+    expect(chain.every((item) => item.after === null)).toBe(true)
+  })
+
+  test('a chain never grows past a hard limit', () => {
+    expect(buildChain({ grid, columnTop: 200, sheets: 1_000_000 }).length).toBeLessThanOrEqual(MAX_SHEETS)
+    expect(buildChain({ grid, columnTop: 200, sheets: Number.POSITIVE_INFINITY }).length).toBeLessThanOrEqual(MAX_SHEETS)
+    expect(buildChain({ grid, columnTop: 200, sheets: Number.NaN }).length).toBe(2)
+  })
+
+  test('leaves out the gaps a tall block runs through, and keeps the rest on the grid', () => {
+    const chain = buildChain({ grid, columnTop: 200, sheets: 3, omit: new Set([1]) })
+    expect(chain.map((item) => item.sheet)).toEqual([0, 2, 3])
+    expect(chain[1].spacer).toBeCloseTo(grid.contentBottom(2) - (grid.contentBottom(0) + grid.band))
+  })
+
+  test('the chain splits at wrapped pictures', () => {
+    // A picture on the second sheet: gaps below it have to follow it in the source.
+    const top = grid.contentTop(1) + 100
+    const chain = buildChain({ grid, columnTop: 200, sheets: 3, pictures: [{ pos: 40, top, bottom: top + 300 }] })
+    expect(chain.map((item) => [item.sheet, item.after])).toEqual([[0, null], [1, 40], [2, 40], [3, 40]])
+    // The spacer starts from the picture's own paragraph, not from the gap before it.
+    expect(chain[1].spacer).toBeCloseTo(grid.contentBottom(1) - top)
+  })
+
+  test('a picture on the first sheet moves the whole chain after it', () => {
+    const chain = buildChain({ grid, columnTop: 200, sheets: 1, pictures: [{ pos: 7, top: 300, bottom: 500 }] })
+    expect(chain.every((item) => item.after === 7)).toBe(true)
+    expect(chain[0].spacer).toBeCloseTo(grid.contentBottom(0) - 300)
+  })
+
+  test('a picture crossing the foot of a sheet goes below that gap, and later gaps start from there', () => {
+    const top = grid.contentBottom(0) - 50
+    const chain = buildChain({ grid, columnTop: 200, sheets: 3, pictures: [{ pos: 9, top, bottom: top + 300 }] })
+    expect(chain.map((item) => [item.sheet, item.after])).toEqual([[0, null], [1, 9], [2, 9], [3, 9]])
+    expect(chain[1].spacer).toBeCloseTo(grid.contentHeight)
+  })
+
+  test('two pictures make three runs, in source order', () => {
+    const one = grid.contentTop(1)
+    const two = grid.contentTop(2)
+    const chain = buildChain({
+      grid,
+      columnTop: 200,
+      sheets: 3,
+      pictures: [
+        { pos: 5, top: one, bottom: one + 100 },
+        { pos: 80, top: two, bottom: two + 100 },
+      ],
+    })
+    expect(chain.map((item) => item.after)).toEqual([null, 5, 80, 80])
+  })
+})
+
+describe('sheetLimit', () => {
+  test('never asks for more than the hard limit', () => {
+    expect(sheetLimit({ columnTop: 200, blockHeight: 1e12, blocks: 10, inkReach: 0, grid })).toBe(MAX_SHEETS)
+  })
+
+  test('leaves room for the worst honest note', () => {
+    // Blocks just over half a sheet each: every sheet holds one, so the note takes twice its height.
+    const blocks = 40
+    const blockHeight = blocks * (grid.contentHeight / 2 + 1)
+    expect(sheetLimit({ columnTop: 200, blockHeight, blocks, inkReach: 0, grid })).toBeGreaterThanOrEqual(blocks)
+  })
+
+  test('counts handwriting that reaches below the text', () => {
+    const plain = sheetLimit({ columnTop: 200, blockHeight: 500, blocks: 1, inkReach: 0, grid })
+    const inked = sheetLimit({ columnTop: 200, blockHeight: 500, blocks: 1, inkReach: 5000, grid })
+    expect(inked).toBeGreaterThan(plain)
+  })
+})
+
+describe('tallRuns', () => {
+  test('a block taller than a sheet leaves out the floats it crosses', () => {
+    // Starts part-way down the first sheet, so it moves to the second and runs on to the third.
+    const omit = tallRuns([{ top: 400, height: 1500 }], grid)
+    expect([...omit]).toEqual([1])
+  })
+
+  test('a very tall block crosses several gaps', () => {
+    expect([...tallRuns([{ top: grid.contentTop(0), height: 5000 }], grid)]).toEqual([0, 1, 2, 3])
+  })
+
+  test('a block already at the top of a sheet stays there', () => {
+    expect([...tallRuns([{ top: grid.contentTop(2), height: 1000 }], grid)]).toEqual([2])
+  })
+
+  test('a tall table starts where it is when its first row fits', () => {
+    expect([...tallRuns([{ top: 400, height: 2000, firstRow: 40 }], grid)]).toEqual([0, 1])
+  })
+
+  test('a tall table moves to the next sheet when its first row does not fit', () => {
+    const top = grid.contentBottom(0) - 10
+    expect([...tallRuns([{ top, height: 2200, firstRow: 40 }], grid)]).toEqual([1, 2])
+  })
+})
+
+describe('rowGaps', () => {
+  const row = (top: number, height: number) => ({ top, bottom: top + height })
+
+  test('a row crossing the foot of a sheet moves down, and the rows after it follow', () => {
+    const bottom = grid.contentBottom(0)
+    const gaps = rowGaps([row(bottom - 90, 50), row(bottom - 40, 50), row(bottom + 10, 50)], grid)
+    expect(gaps).toHaveLength(1)
+    expect(gaps[0].index).toBe(1)
+    expect(gaps[0].height).toBeCloseTo(grid.contentTop(1) - (bottom - 40))
+  })
+
+  test('a row taller than a sheet is left to run over', () => {
+    expect(rowGaps([row(grid.contentTop(1), 2000)], grid)).toEqual([])
+  })
+
+  test('the gaps stay on the grid across several sheets', () => {
+    const rows = Array.from({ length: 80 }, (_, i) => row(grid.contentTop(0) + i * 40, 40))
+    const gaps = rowGaps(rows, grid)
+    expect(gaps.length).toBeGreaterThanOrEqual(2)
+    let shift = 0
+    for (const gap of gaps) {
+      shift += gap.height
+      const top = rows[gap.index].top + shift
+      expect((top - grid.marginTop) % grid.period).toBeCloseTo(0)
+    }
+  })
+})
+
+describe('keepHeight', () => {
+  test('reaches over the block after the heading', () => {
+    expect(keepHeight(40, 300, grid)).toBeGreaterThanOrEqual(300)
+  })
+
+  test('gives up when heading and block could never share a sheet', () => {
+    expect(keepHeight(60, grid.contentHeight - 10, grid)).toBeNull()
+  })
+})
+
+/* ---------- The plugin, in a fake page: jsdom has no layout, so the tests supply one ---------- */
+
+const NOTE: JSONContent = {
+  type: 'doc',
+  content: [
+    { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Title' }] },
+    { type: 'paragraph', content: [{ type: 'text', text: 'Some words.' }] },
+    { type: 'image', attrs: { src: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=', width: '100%' } },
+  ],
+}
+
+describe('Pagination', () => {
+  let frames: FrameRequestCallback[]
+  let observers: (() => void)[]
+  let page: HTMLElement
+  let chain: HTMLElement
+  let editor: Editor
+  /** Layout px for an element, by selector. */
+  let sizes: Record<string, number>
+  let wrapHeight: () => number
+
+  const runFrames = (max = 200) => {
+    for (let i = 0; i < max && frames.length; i++) frames.shift()!(0)
+  }
+
+  beforeEach(() => {
+    frames = []
+    observers = []
+    sizes = {}
+    wrapHeight = () => 400
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => frames.push(fn))
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(fn: () => void) {
+          observers.push(fn)
+        }
+        observe() {}
+        disconnect() {}
+      },
+    )
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('doc-wrap') ? 208 : 0
+    })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('doc-wrap')) return wrapHeight()
+      for (const [selector, height] of Object.entries(sizes)) if (this.matches(selector)) return height
+      return 30
+    })
+    page = document.createElement('article')
+    page.className = 'page'
+    page.innerHTML = '<div class="doc-wrap"><div class="page-gaps"></div><div class="doc-host"></div></div>'
+    document.body.append(page)
+    chain = page.querySelector('.page-gaps')!
+    editor = new Editor({ element: page.querySelector('.doc-host')!, extensions, content: NOTE })
+    vi.spyOn(editor.view, 'coordsAtPos').mockReturnValue({ left: 0, right: 0, top: 300, bottom: 320 })
+  })
+
+  afterEach(() => {
+    editor.destroy()
+    page.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  test('doc JSON is identical on, off and on again', () => {
+    const before = JSON.stringify(editor.getJSON())
+    editor.commands.setPagesView(true)
+    runFrames()
+    expect(JSON.stringify(editor.getJSON())).toBe(before)
+    editor.commands.setPagesView(false)
+    expect(JSON.stringify(editor.getJSON())).toBe(before)
+    editor.commands.setPagesView(true)
+    runFrames()
+    expect(JSON.stringify(editor.getJSON())).toBe(before)
+  })
+
+  test('turning the view on and off fires no update, so nothing is saved', () => {
+    const update = vi.fn()
+    editor.on('update', update)
+    editor.commands.setPagesView(true)
+    runFrames()
+    editor.commands.setPagesView(false)
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  test('off leaves no gaps behind', () => {
+    editor.commands.setPagesView(true)
+    expect(chain.children.length).toBeGreaterThan(0)
+    editor.commands.setPagesView(false)
+    expect(chain.children.length).toBe(0)
+    expect(paginationStorage(editor).pages).toBe(1)
+  })
+
+  test('empty document is one page', () => {
+    editor.commands.setContent('')
+    wrapHeight = () => 0
+    editor.commands.setPagesView(true)
+    expect(paginationStorage(editor)).toMatchObject({ pages: 1, current: 1 })
+  })
+
+  test('counts sheets from the column, and says when the count changes', () => {
+    const onChange = vi.fn()
+    paginationStorage(editor).onChange = onChange
+    wrapHeight = () => 3000
+    editor.commands.setPagesView(true)
+    expect(paginationStorage(editor).pages).toBe(3)
+    expect(onChange).toHaveBeenCalled()
+  })
+
+  test('says the count on starting, even when it is the same as the last note had', () => {
+    // Editors share this storage, and a new note's readout hasn't heard anything yet.
+    const onChange = vi.fn()
+    Object.assign(paginationStorage(editor), { pages: 1, current: 1, onChange })
+    editor.commands.setPagesView(true)
+    expect(paginationStorage(editor).pages).toBe(1)
+    expect(onChange).toHaveBeenCalled()
+  })
+
+  test('layout px only', () => {
+    // On a phone the page is scaled with a transform. Screen rectangles are then smaller than
+    // the layout, so sums that read them put the gaps in the wrong place and can run away.
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ top: 5, left: 0, right: 40, bottom: 9, width: 40, height: 4 } as DOMRect)
+    wrapHeight = () => 3000
+    editor.commands.setPagesView(true)
+    expect(paginationStorage(editor).pages).toBe(3)
+    expect(parseFloat((chain.firstElementChild as HTMLElement).style.height)).toBeCloseTo(grid.contentBottom(0) - 208)
+  })
+
+  test('layoutTop adds up offsets as far as the element asked for', () => {
+    const outer = document.createElement('div')
+    const inner = document.createElement('div')
+    const fake = (el: HTMLElement, top: number, parent: HTMLElement | null) => {
+      Object.defineProperty(el, 'offsetTop', { value: top })
+      Object.defineProperty(el, 'offsetParent', { value: parent })
+    }
+    const leaf = document.createElement('div')
+    fake(leaf, 7, inner)
+    fake(inner, 100, outer)
+    expect(layoutTop(leaf, outer)).toBe(107)
+  })
+
+  test('a layout that keeps growing turns the view off instead of freezing', () => {
+    // A block nothing detects: every gap added pushes it, and the note with it, further down.
+    const onGiveUp = vi.fn()
+    paginationStorage(editor).onGiveUp = onGiveUp
+    wrapHeight = () => 400 + chain.children.length * grid.period
+    editor.commands.setPagesView(true)
+    runFrames(500)
+    expect(onGiveUp).toHaveBeenCalledTimes(1)
+    expect(chain.children.length).toBe(0)
+    expect(paginationStorage(editor).pages).toBe(1)
+    expect(frames).toHaveLength(0)
+  })
+
+  test('a note too long for the hard limit also turns the view off', () => {
+    const onGiveUp = vi.fn()
+    paginationStorage(editor).onGiveUp = onGiveUp
+    sizes['h1, p, img'] = 1_000_000
+    wrapHeight = () => grid.period * (MAX_SHEETS + 5)
+    editor.commands.setPagesView(true)
+    runFrames()
+    expect(onGiveUp).toHaveBeenCalledTimes(1)
+  })
+
+  test('a layout that never settles stops at a few passes, then turns the view off', () => {
+    // Flips between two answers without growing: the guard on growth alone would not see it.
+    const onGiveUp = vi.fn()
+    paginationStorage(editor).onGiveUp = onGiveUp
+    let flip = false
+    wrapHeight = () => ((flip = !flip) ? 1500 : 2800)
+    editor.commands.setPagesView(true)
+    runFrames(500)
+    expect(onGiveUp).toHaveBeenCalledTimes(1)
+    expect(frames).toHaveLength(0)
+  })
+
+  test('a block too tall for a sheet leaves out its gaps, and a stable note stops measuring', () => {
+    sizes['img'] = 1500
+    wrapHeight = () => 3000
+    editor.commands.setPagesView(true)
+    runFrames()
+    expect(frames).toHaveLength(0)
+    const gaps = chain.querySelectorAll('.page-gap').length
+    expect(gaps).toBeLessThan(paginationStorage(editor).pages + 1)
+  })
+
+  test('no re-measure during composition', () => {
+    editor.commands.setPagesView(true)
+    runFrames()
+    wrapHeight = () => 3000
+    const composing = vi.spyOn(editor.view, 'composing', 'get').mockReturnValue(true)
+    editor.commands.insertContent('x')
+    runFrames()
+    expect(paginationStorage(editor).pages).toBe(1)
+    composing.mockReturnValue(false)
+    editor.view.dom.dispatchEvent(new CompositionEvent('compositionend'))
+    runFrames()
+    expect(paginationStorage(editor).pages).toBe(3)
+  })
+
+  test('a resize re-measures', () => {
+    editor.commands.setPagesView(true)
+    runFrames()
+    wrapHeight = () => 3000
+    for (const observer of observers) observer()
+    runFrames()
+    expect(paginationStorage(editor).pages).toBe(3)
+  })
+
+  test('never writes to the editor DOM', () => {
+    editor.commands.setPagesView(true)
+    runFrames()
+    const dom = editor.view.dom as HTMLElement
+    expect(dom.querySelector('.page-gap')).toBeNull()
+    expect(chain.querySelector('.page-gap')).not.toBeNull()
+  })
+
+  test('blocks with ink are marked whole, and a wrapped picture does not count as ink', () => {
+    editor.commands.setContent({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', attrs: { bid: 'ink' }, content: [{ type: 'text', text: 'one' }] },
+        { type: 'paragraph', attrs: { bid: 'wrap' }, content: [{ type: 'text', text: 'two' }] },
+      ],
+    })
+    const overlay = [
+      { id: 's', t: 's', a: 'ink', x: 0, y: 0, w: 10, h: 10, c: 'auto', s: 2, p: '0,0' },
+      { id: 'w', t: 'i', a: 'wrap', x: 0, y: 0, w: 10, h: 10, src: 'x', l: 'w' },
+    ]
+    editor.view.dispatch(editor.state.tr.setDocAttribute('overlay', overlay))
+    editor.commands.setPagesView(true)
+    const dom = editor.view.dom as HTMLElement
+    expect(dom.querySelector('[data-bid="ink"]')!.classList.contains('pages-whole')).toBe(true)
+    expect(dom.querySelector('[data-bid="wrap"]')!.classList.contains('pages-whole')).toBe(false)
+    expect(dom.querySelector('[data-bid="wrap"]')!.classList.contains('pages-wrap-host')).toBe(true)
+    editor.commands.setPagesView(false)
+    expect(dom.querySelector('.pages-whole')).toBeNull()
+  })
+})
