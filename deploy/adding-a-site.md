@@ -6,7 +6,8 @@ Everything lives in one place:
 - **Container:** 105 `websites` at `10.10.0.126` (Debian 13)
 - **Tunnel:** the `websites` Cloudflare tunnel runs *inside* this container, so new sites
   share it. Routes are added in the Cloudflare dashboard, not in a local file.
-- **Ports in use:** `8787` = Notes. Give every new site its own port.
+- **Ports in use:** `3000` Magdalena's site, `3005` GetFlashed, `4420` Fried, `8787` Notes, `8790` Tidal.
+  Give every new site its own port.
 
 The pattern each time:
 
@@ -14,17 +15,20 @@ The pattern each time:
 2. Make it listen on a new port, and keep running on boot.
 3. In Cloudflare, point a hostname at `localhost:<port>`.
 
-Get a shell in the container with:
+Do all of this from CT 109, which has the sites' code. Get a shell in the container with:
 
 ```bash
-ssh -t root@10.10.0.78 pct enter 105
+ssh websites
 ```
+
+The same alias runs one command, which is how the upload steps below copy files in.
 
 ---
 
 ## A static site (plain HTML/CSS/JS)
 
-Install a web server once (skip if nginx is already there):
+None of the sites here is static (they are all Node apps), so nginx is not installed yet. The first
+static site installs it, and it then takes port `80`:
 
 ```bash
 apt-get update && apt-get install -y nginx
@@ -54,16 +58,14 @@ ln -sf /etc/nginx/sites-available/$site /etc/nginx/sites-enabled/$site
 nginx -t && systemctl reload nginx
 ```
 
-Upload the real site into `/var/www/<site>/` (from your Mac, replacing `blog`):
+Upload the real site into `/var/www/<site>/` (replacing `blog`):
 
 ```bash
-# run this on your Mac, not in the container
-scp -r ./my-site-folder/* root@10.10.0.78:/tmp/blog && \
-ssh root@10.10.0.78 'pct push 105 -r /tmp/blog /var/www/blog; rm -rf /tmp/blog'
+# run this on CT 109, not in the container; ./site is the finished site
+tar -czf - -C ./site . | ssh websites 'tar -xzf - -C /var/www/blog'
 ```
 
-> `pct push` doesn't do folders on every Proxmox version. If it complains, tar it instead:
-> `tar -czf - -C ./my-site-folder . | ssh root@10.10.0.78 'pct exec 105 -- tar -xzf - -C /var/www/blog'`
+> `pct push` copies one file at a time and has no option for folders, so it is no use here.
 
 All static sites share **one** nginx on port 80; nginx tells them apart by hostname. So in
 Cloudflare every static site's hostname points at `localhost:80` (see "Add the hostname").
@@ -80,7 +82,7 @@ port=8080
 
 id $name >/dev/null 2>&1 || useradd --system --home /var/lib/$name --create-home --shell /usr/sbin/nologin $name
 mkdir -p /opt/$name
-# ...copy your built app into /opt/$name (same scp/pct push trick as above)...
+# ...copy your built app into /opt/$name (the same tar | ssh websites trick as above)...
 
 cat > /etc/systemd/system/$name.service <<EOF
 [Unit]
@@ -93,6 +95,7 @@ User=$name
 Group=$name
 WorkingDirectory=/opt/$name
 Environment=PORT=$port
+# /usr/bin/node is Node 20. Tidal and GetFlashed run on /opt/node24/bin/node instead (see Tidal's README).
 ExecStart=/usr/bin/node /opt/$name/server.js
 Restart=on-failure
 RestartSec=3
@@ -130,7 +133,7 @@ Give it a few seconds, then open the hostname in a browser. Cloudflare provides 
 - **Logs:** `journalctl -u <service> -f` (a Node app) or `journalctl -u nginx`
 - **Backups:** the container is already in the weekly Proxmox backup, so new sites are covered.
 - **Resources:** the container has 512 MB RAM. A few static sites and small apps are fine; if
-  something is heavy, raise it from the Proxmox host with
+  something is heavy, raise it on the Proxmox host (`ssh pve2`) with
   `pct set 105 --memory 1024` (and `--cores 2`), then `pct reboot 105`.
 - **An optional extra lock:** put a Cloudflare Access policy on a hostname so only you can
   reach it at all, on top of whatever login the site has.

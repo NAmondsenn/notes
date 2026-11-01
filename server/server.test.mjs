@@ -1,5 +1,7 @@
-// Starts the real Notes server (and the real Tidal server, from ~/work/tidal) as child processes on
+// Starts the real Notes server (and, for the folder tests, the real Tidal server) as child processes on
 // free ports with temporary data, and checks how folders reach Tidal and how Tidal changes come back.
+// The Tidal server is ../tidal/server/server.mjs, or the file named in TIDAL_SERVER. Without it the five
+// folder tests are skipped and the rest still run.
 // Run with: npm run test:server
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -15,6 +17,9 @@ import { fileURLToPath } from 'node:url'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const NOTES_SERVER = path.join(HERE, 'server.mjs')
 const TIDAL_SERVER = process.env.TIDAL_SERVER ?? path.resolve(HERE, '../../tidal/server/server.mjs')
+const tidalAvailable = fs.existsSync(TIDAL_SERVER)
+// Skip, never fail, where the tidal repo isn't beside this one (a CI run, a fresh clone).
+const needsTidal = { skip: !tidalAvailable && `the Tidal server file is not at ${TIDAL_SERVER}` }
 const PASSWORD = 'test-password-1'
 const SYNC_KEY = 'k'.repeat(40)
 const DEVICE = 'test-device'
@@ -168,17 +173,17 @@ async function startRig() {
 
 let rig
 before(async () => {
-  rig = await startRig()
+  if (tidalAvailable) rig = await startRig()
 })
 after(async () => {
-  await rig.stop()
+  await rig?.stop()
 })
 
 // Notebooks used by every test below; each test uses its own ids so they can share the servers.
 const lastRoundWith = (id) => [...rig.rounds].reverse().find((r) => r.sent.items.some((i) => i.id === id))
 const live = async () => (await rig.subjects()).map((s) => s.name).sort()
 
-test('subfolder never becomes a subject', async () => {
+test('subfolder never becomes a subject', needsTidal, async () => {
   const maths = rig.notebook('sf-maths', 'Maths Sf')
   const algebra = rig.notebook('sf-algebra', 'Algebra Sf', 'sf-maths')
   const linear = rig.notebook('sf-linear', 'Linear Sf', 'sf-algebra')
@@ -205,7 +210,7 @@ test('subfolder never becomes a subject', async () => {
   for (const n of ['Algebra Sf', 'Linear Sf', 'Orphan Sf', 'Templates']) assert.ok(!names.includes(n), `${n} is not a subject`)
 })
 
-test('removing a subject trashes notes in its subfolders', async () => {
+test('removing a subject trashes notes in its subfolders', needsTidal, async () => {
   const batch = [
     rig.notebook('rm-maths', 'Maths Rm'),
     rig.notebook('rm-algebra', 'Algebra Rm', 'rm-maths'),
@@ -240,7 +245,7 @@ test('removing a subject trashes notes in its subfolders', async () => {
   assert.ok(!(await live()).includes('Maths Rm'))
 })
 
-test('an update keeps parentId', async () => {
+test('an update keeps parentId', needsTidal, async () => {
   // Tidal renames a subject: the notebook record is rewritten, and nothing else about it or its subfolders changes.
   const batch = [
     rig.notebook('up-maths', 'Maths Up', null),
@@ -261,7 +266,7 @@ test('an update keeps parentId', async () => {
   assert.equal(records['notebook:up-algebra'].name, 'Algebra Up')
 })
 
-test('deleting a subfolder never deletes a subject', async () => {
+test('deleting a subfolder never deletes a subject', needsTidal, async () => {
   const maths = rig.notebook('dl-maths', 'Maths Dl')
   const algebra = rig.notebook('dl-algebra', 'Algebra Dl', 'dl-maths')
   await rig.sync([maths, algebra, rig.note('dl-n1', 'dl-algebra')])
@@ -277,7 +282,7 @@ test('deleting a subfolder never deletes a subject', async () => {
   assert.ok((await rig.records())['notebook:dl-maths'], 'and so is its folder')
 })
 
-test('two devices: folder moves and subtree deletes cross in any order and no note is lost', async () => {
+test('two devices: folder moves and subtree deletes cross in any order and no note is lost', needsTidal, async () => {
   const at = (n) => T + n
   const pieces = (r) => Object.fromEntries(r.accepted.map((a) => [`${a.kind}:${a.id}`, a.seq]))
   const nb = (id, parentId, updatedAt = T) => rig.notebook(id, id, parentId, { updatedAt })
@@ -1156,6 +1161,79 @@ test('a picture whose upload is cut off, or whose length is wrong, is not stored
     })
     assert.equal(put.status, 201)
     assert.equal(await stored(), 200)
+  } finally {
+    await notes.stop()
+  }
+})
+
+/* ---------- Signing in: who counts as the visitor ---------- */
+
+/**
+ * One try at signing in; resolves to the status. `from` is the address the connection is made from, and
+ * `as` is what the cf-connecting-ip header claims. The tunnel runs on the server's own machine and sets
+ * that header to the real visitor, so only a connection from that machine is believed about it.
+ */
+function tryPassword(base, password, { from, as } = {}) {
+  const body = JSON.stringify({ password })
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      `${base}/api/login`,
+      {
+        method: 'POST',
+        localAddress: from,
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...(as ? { 'cf-connecting-ip': as } : {}) },
+      },
+      async (res) => {
+        for await (const chunk of res) void chunk
+        resolve(res.statusCode)
+      },
+    )
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
+test('sign-in timeout: a connection from elsewhere cannot name a new visitor each try', async (t) => {
+  const notes = await startNotes()
+  try {
+    // 127.0.0.2 stands in for someone on the LAN: it is not the tunnel's address (127.0.0.1) or the server's own.
+    const statuses = []
+    try {
+      for (let i = 1; i <= 7; i++) statuses.push(await tryPassword(notes.base, 'wrong password', { from: '127.0.0.2', as: `198.51.100.${i}` }))
+    } catch (err) {
+      if (err.code === 'EADDRNOTAVAIL') return t.skip('this machine cannot connect from 127.0.0.2')
+      throw err
+    }
+    // The fifth wrong try is the one that starts the timeout, so it is answered 429 already.
+    assert.deepEqual(statuses, [401, 401, 401, 401, 429, 429, 429], 'the header is ignored, so five tries start the timeout')
+  } finally {
+    await notes.stop()
+  }
+})
+
+test('sign-in timeout: through the tunnel each visitor is timed out on their own', async () => {
+  const notes = await startNotes()
+  try {
+    for (let i = 0; i < 4; i++) assert.equal(await tryPassword(notes.base, 'wrong password', { as: '198.51.100.1' }), 401)
+    assert.equal(await tryPassword(notes.base, 'wrong password', { as: '198.51.100.1' }), 429, 'the fifth wrong try pauses this visitor')
+    assert.equal(await tryPassword(notes.base, PASSWORD, { as: '198.51.100.2' }), 200, 'another visitor is not paused')
+  } finally {
+    await notes.stop()
+  }
+})
+
+test("sign-in timeout: a tunnel that reaches the server by its LAN address is believed too", async (t) => {
+  const lan = Object.values(os.networkInterfaces())
+    .flat()
+    .find((a) => a && a.family === 'IPv4' && !a.internal)?.address
+  if (!lan) return t.skip('this machine has no address besides loopback')
+  // A tunnel on the server's own machine that is pointed at http://<this machine's address>:8787.
+  const notes = await startNotes({ HOST: '0.0.0.0' })
+  const base = notes.base.replace('127.0.0.1', lan)
+  try {
+    for (let i = 0; i < 4; i++) assert.equal(await tryPassword(base, 'wrong password', { as: '198.51.100.1' }), 401)
+    assert.equal(await tryPassword(base, 'wrong password', { as: '198.51.100.1' }), 429)
+    assert.equal(await tryPassword(base, PASSWORD, { as: '198.51.100.2' }), 200)
   } finally {
     await notes.stop()
   }

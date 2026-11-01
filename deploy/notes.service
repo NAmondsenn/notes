@@ -10,7 +10,8 @@ Wants=network-online.target
 User=notes
 Group=notes
 WorkingDirectory=/opt/notes
-# Holds NOTES_PASSWORD. Keep it readable by root only.
+# Holds NOTES_PASSWORD and the link settings (README, "Linking Tidal and GetFlashed"). Keep it readable
+# by root only.
 EnvironmentFile=/etc/notes.env
 Environment=NOTES_DATA=/var/lib/notes
 Environment=PORT=8787
