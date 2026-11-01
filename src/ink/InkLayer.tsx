@@ -8,7 +8,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import type { Editor } from '@tiptap/react'
 import { closeHistory } from '@tiptap/pm/history'
 import { NodeSelection, type Transaction } from '@tiptap/pm/state'
@@ -76,7 +76,8 @@ interface InkLayerProps {
   settings: DrawSettings
   readOnly: boolean
   /** A pen touched the page. Drawing should turn on, and fingers go back to scrolling. */
-  onPen: () => void
+  /** A pen touched the page, at this height on the screen. */
+  onPen: (y: number) => void
   onState: (state: InkState) => void
   onEditPicture: (request: EditRequest) => void
 }
@@ -734,8 +735,11 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
       if (isPen) {
         penAt.current = event.timeStamp
         // A pen always writes. Turn drawing on if it was off, and let fingers scroll from now on.
-        if (!drawingRef.current || current.finger) onPenRef.current()
-        if (!drawingRef.current) current = { ...current, tool: current.tool === 'select' ? 'pen' : current.tool }
+        const wasDrawing = drawingRef.current
+        // Drawing can change the layout, so that has to be done before the first point is placed.
+        if (!wasDrawing) flushSync(() => onPenRef.current(event.clientY))
+        else if (current.finger) onPenRef.current(event.clientY)
+        if (!wasDrawing) current = { ...current, tool: current.tool === 'select' ? 'pen' : current.tool }
       } else {
         if (!drawingRef.current) {
           const target = event.target as Element

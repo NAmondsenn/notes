@@ -12,7 +12,8 @@ import {
   sheetsFor,
   tallRuns,
 } from './pagination'
-import { layoutTop, paginationStorage } from './paginationPlugin'
+import { layoutTop } from './paginationLayout'
+import { paginationStorage } from './paginationPlugin'
 
 const grid = sheetGrid()
 
@@ -60,8 +61,20 @@ describe('buildChain', () => {
     expect(chain.map((item) => item.sheet)).toEqual([0, 1, 2])
     expect(chain[0].spacer).toBeCloseTo(1026.52 - 200)
     expect(chain[1].spacer).toBeCloseTo(930.52)
-    expect(chain[0].gap).toBeCloseTo(216.48)
+    expect(chain[0].gap).toBeCloseTo(216.48, 1)
     expect(chain.every((item) => item.after === null)).toBe(true)
+  })
+
+  test('heights are whole 64ths of a pixel, so a long note stays on the grid', () => {
+    const chain = buildChain({ grid, columnTop: 200, sheets: 500 })
+    let y = 200
+    for (const item of chain) {
+      expect((item.spacer * 64) % 1).toBe(0)
+      expect((item.gap * 64) % 1).toBe(0)
+      y += item.spacer
+      expect(Math.abs(y - grid.contentBottom(item.sheet))).toBeLessThan(0.02)
+      y += item.gap
+    }
   })
 
   test('a chain never grows past a hard limit', () => {
@@ -116,45 +129,63 @@ describe('buildChain', () => {
 
 describe('sheetLimit', () => {
   test('never asks for more than the hard limit', () => {
-    expect(sheetLimit({ columnTop: 200, blockHeight: 1e12, blocks: 10, inkReach: 0, grid })).toBe(MAX_SHEETS)
+    expect(sheetLimit({ columnTop: 200, height: 1e12, inkReach: 0, grid })).toBe(MAX_SHEETS)
   })
 
   test('leaves room for the worst honest note', () => {
     // Blocks just over half a sheet each: every sheet holds one, so the note takes twice its height.
     const blocks = 40
-    const blockHeight = blocks * (grid.contentHeight / 2 + 1)
-    expect(sheetLimit({ columnTop: 200, blockHeight, blocks, inkReach: 0, grid })).toBeGreaterThanOrEqual(blocks)
+    const height = blocks * (grid.contentHeight / 2 + 1)
+    expect(sheetLimit({ columnTop: 200, height, inkReach: 0, grid })).toBeGreaterThanOrEqual(blocks)
   })
 
   test('counts handwriting that reaches below the text', () => {
-    const plain = sheetLimit({ columnTop: 200, blockHeight: 500, blocks: 1, inkReach: 0, grid })
-    const inked = sheetLimit({ columnTop: 200, blockHeight: 500, blocks: 1, inkReach: 5000, grid })
+    const plain = sheetLimit({ columnTop: 200, height: 500, inkReach: 0, grid })
+    const inked = sheetLimit({ columnTop: 200, height: 500, inkReach: 5000, grid })
     expect(inked).toBeGreaterThan(plain)
   })
 })
 
 describe('tallRuns', () => {
+  const omitted = (blocks: Parameters<typeof tallRuns>[0]) => [...tallRuns(blocks, grid).omit]
+  const rows = (count: number, height = 40) => Array.from({ length: count }, (_, i) => ({ top: i * height, bottom: (i + 1) * height }))
+
   test('a block taller than a sheet leaves out the floats it crosses', () => {
     // Starts part-way down the first sheet, so it moves to the second and runs on to the third.
-    const omit = tallRuns([{ top: 400, height: 1500 }], grid)
-    expect([...omit]).toEqual([1])
+    expect(omitted([{ top: 400, height: 1500 }])).toEqual([1])
   })
 
   test('a very tall block crosses several gaps', () => {
-    expect([...tallRuns([{ top: grid.contentTop(0), height: 5000 }], grid)]).toEqual([0, 1, 2, 3])
+    expect(omitted([{ top: grid.contentTop(0), height: 5000 }])).toEqual([0, 1, 2, 3])
   })
 
   test('a block already at the top of a sheet stays there', () => {
-    expect([...tallRuns([{ top: grid.contentTop(2), height: 1000 }], grid)]).toEqual([2])
+    expect(omitted([{ top: grid.contentTop(2), height: 1000 }])).toEqual([2])
   })
 
   test('a tall table starts where it is when its first row fits', () => {
-    expect([...tallRuns([{ top: 400, height: 2000, firstRow: 40 }], grid)]).toEqual([0, 1])
+    const table = rows(50)
+    expect(omitted([{ top: 400, height: 2000, rows: table }])).toEqual([0, 1])
   })
 
   test('a tall table moves to the next sheet when its first row does not fit', () => {
     const top = grid.contentBottom(0) - 10
-    expect([...tallRuns([{ top, height: 2200, firstRow: 40 }], grid)]).toEqual([1, 2])
+    expect(omitted([{ top, height: 2200, rows: rows(55) }])).toEqual([1, 2])
+  })
+
+  test('space left at the foot of a sheet counts towards the end of a table', () => {
+    // Rows of 500: each sheet holds one and leaves 430 empty, so the table is far longer than its height.
+    const table = rows(6, 500)
+    const { omit, splits } = tallRuns([{ top: grid.contentTop(0), height: 3000, rows: table }], grid)
+    expect(splits[0]).toHaveLength(5)
+    expect([...omit]).toEqual([0, 1, 2, 3, 4])
+  })
+
+  test('a table ending just above a gap leaves that gap in', () => {
+    const height = grid.contentHeight * 2 - 100
+    const { omit } = tallRuns([{ top: grid.contentTop(0), height, rows: [{ top: 0, bottom: 800 }, { top: 800, bottom: height }] }], grid)
+    expect(omit.has(1)).toBe(true)
+    expect(omit.has(2)).toBe(false)
   })
 })
 
@@ -171,6 +202,13 @@ describe('rowGaps', () => {
 
   test('a row taller than a sheet is left to run over', () => {
     expect(rowGaps([row(grid.contentTop(1), 2000)], grid)).toEqual([])
+  })
+
+  test('the row after one that ran over starts on a sheet, not in the margin', () => {
+    // Runs over from the first sheet and ends in the space above the second sheet's text.
+    const tall = row(grid.contentTop(0), grid.contentTop(1) - grid.contentTop(0) - 30)
+    const gaps = rowGaps([tall, row(tall.bottom, 40)], grid)
+    expect(gaps).toEqual([{ index: 1, height: 30 }])
   })
 
   test('the gaps stay on the grid across several sheets', () => {
@@ -355,11 +393,29 @@ describe('Pagination', () => {
   test('a note too long for the hard limit also turns the view off', () => {
     const onGiveUp = vi.fn()
     paginationStorage(editor).onGiveUp = onGiveUp
-    sizes['h1, p, img'] = 1_000_000
+    sizes['.doc'] = 1_000_000_000
     wrapHeight = () => grid.period * (MAX_SHEETS + 5)
     editor.commands.setPagesView(true)
     runFrames()
     expect(onGiveUp).toHaveBeenCalledTimes(1)
+  })
+
+  test('a block made taller by the gaps themselves cannot raise the limit', () => {
+    // Squeezed beside a gap, a block grows with every gap added, and so does anything worked out
+    // from block heights. With the gaps taken out for a moment it is back to its real height.
+    const onGiveUp = vi.fn()
+    paginationStorage(editor).onGiveUp = onGiveUp
+    const wrap = page.querySelector('.doc-wrap') as HTMLElement
+    const inflated = () => (wrap.hasAttribute('data-measuring') ? 300 : 300 + chain.children.length * 2000)
+    wrapHeight = inflated
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('doc-wrap') || this.matches('.doc, .doc > *')) return inflated()
+      return 30
+    })
+    editor.commands.setPagesView(true)
+    runFrames(500)
+    expect(onGiveUp).toHaveBeenCalledTimes(1)
+    expect(wrap.hasAttribute('data-measuring')).toBe(false)
   })
 
   test('a layout that never settles stops at a few passes, then turns the view off', () => {

@@ -4,19 +4,8 @@ import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { overlayOf } from '../ink/extension'
 import { layerOf, type Overlay } from '../ink/model'
-import {
-  buildChain,
-  keepHeight,
-  rowGaps,
-  sheetGrid,
-  sheetLimit,
-  sheetsFor,
-  tallRuns,
-  type ChainItem,
-  type Row,
-  type TallBlock,
-  type WrappedPicture,
-} from './pagination'
+import { buildChain, keepHeight, sheetGrid, sheetLimit, sheetsFor, tallRuns, type ChainItem, type RowGap, type TallBlock, type WrappedPicture } from './pagination'
+import { heightWithoutGaps, headingHeight, layoutTop, readTallBlocks, splitsByRows, tableRows, tooTall } from './paginationLayout'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -45,14 +34,15 @@ const MAX_PASSES = 4
 /** Frames in a row that may end unsettled before the layout counts as one that never will. */
 const MAX_UNSETTLED = 12
 
-/**
- * Everything laid out as a unit, which a float pushes down rather than wraps around.
- * Code blocks aren't here: the view makes them ordinary blocks, so their lines step around gaps.
- */
-const UNITS = "img:not(.wrap-float), table, h1, h2, h3, .pages-whole, .math-block, li[data-type='taskItem']"
-
 /** The kinds of block that are a unit whether or not they have ink on them. */
 const UNIT_NODES = new Set(['image', 'table', 'horizontalRule', 'mathBlock'])
+
+/** What one round of measuring decided. */
+interface Plan {
+  sheets: number
+  chain: ChainItem[]
+  tables: { table: HTMLTableElement; gaps: RowGap[] }[]
+}
 
 interface GapState {
   on: boolean
@@ -62,15 +52,6 @@ interface GapState {
 const gapsKey = new PluginKey<GapState>('pageGaps')
 
 const isOn = (state: EditorState) => gapsKey.getState(state)?.on ?? false
-
-/** The distance from the top of `ancestor`, in layout px: a scaled page reads the same as a full-size one. */
-export function layoutTop(el: HTMLElement, ancestor: HTMLElement): number {
-  let top = 0
-  for (let at: HTMLElement | null = el; at && at !== ancestor; at = at.offsetParent as HTMLElement | null) {
-    top += at.offsetTop
-  }
-  return top
-}
 
 const isWrapped = (object: Overlay) => object.t === 'i' && layerOf(object) === 'wrap'
 
@@ -106,28 +87,6 @@ function markedBlocks(state: EditorState): DecorationSet {
   return set
 }
 
-/** The rows of a table, leaving out the gaps put between them. */
-function tableRows(table: HTMLTableElement): HTMLTableRowElement[] {
-  return Array.from(table.rows).filter((row) => !row.classList.contains('pages-row-gap'))
-}
-
-function gapRowsHeight(table: HTMLTableElement): number {
-  let height = 0
-  for (const row of Array.from(table.rows)) if (row.classList.contains('pages-row-gap')) height += row.offsetHeight
-  return height
-}
-
-const isHeading = (el: Element) => /^H[1-3]$/.test(el.tagName)
-
-/** A heading's box reaches below its text to stay with what follows. This is the text alone. */
-function headingHeight(el: HTMLElement): number {
-  return el.offsetHeight - (parseFloat(getComputedStyle(el).paddingBottom) || 0)
-}
-
-/** A table splits between rows, unless ink is anchored to it. */
-const splitsByRows = (el: HTMLElement): el is HTMLTableElement =>
-  el instanceof HTMLTableElement && !el.classList.contains('pages-whole')
-
 function boxes(parent: HTMLElement, items: ChainItem[], tag: string) {
   const box = (name: string, height: number) => {
     const el = document.createElement(tag)
@@ -160,6 +119,19 @@ function runWidget(items: ChainItem[]) {
     boxes(run, items, 'span')
     return run
   }
+}
+
+/**
+ * A wrapped picture's paragraph moves with every line added above it, and the spacer in its run
+ * has to follow. Widgets are ours, so this is a plain write. Going through a transaction
+ * for it would redraw the paragraph on every line, under the caret.
+ */
+function updateRun(run: HTMLElement, items: ChainItem[]) {
+  const spacers = run.querySelectorAll<HTMLElement>('.page-spacer')
+  items.forEach((item, index) => {
+    const height = `${item.spacer}px`
+    if (spacers[index] && spacers[index].style.height !== height) spacers[index].style.height = height
+  })
 }
 
 /** What a set of gaps comes to, so two can be compared. Positions are the mapped, current ones. */
@@ -212,6 +184,8 @@ class PageFlow {
     this.canvas = this.page.closest('.canvas')
     this.canvas?.addEventListener('scroll', this.onScroll, { passive: true })
     dom.addEventListener('compositionend', this.schedule)
+    // A breakpoint can change a margin above the column, which changes no size an observer sees.
+    window.addEventListener('resize', this.schedule)
     this.observer = new ResizeObserver(this.schedule)
     this.observer.observe(dom)
     this.observer.observe(this.wrap)
@@ -241,6 +215,7 @@ class PageFlow {
     this.observer = null
     this.canvas?.removeEventListener('scroll', this.onScroll)
     this.view.dom.removeEventListener('compositionend', this.schedule)
+    window.removeEventListener('resize', this.schedule)
   }
 
   destroy() {
@@ -286,86 +261,60 @@ class PageFlow {
     this.storage.onGiveUp?.()
   }
 
-  private measure() {
-    const { grid, wrap, page } = this
+  private measure(): Plan | null {
+    const { grid, wrap, page, view } = this
     const columnTop = layoutTop(wrap!, page!)
     const sheets = sheetsFor(columnTop + wrap!.offsetHeight, grid)
-    // The one check every way of running away has to pass: the limit doesn't depend on where
-    // anything landed, so a block pushed down the note can't raise it.
+    // The one check every way of running away has to pass. The limit comes from a height
+    // read with the gaps taken out, so no block that grows because of the gaps can raise it.
     if (sheets > this.sheets && sheets > this.limit(columnTop)) return null
+    const dom = view.dom as HTMLElement
+    const tall = readTallBlocks(dom, page!, grid.contentHeight)
+    const pictures = this.wrappedPictures()
+    const { omit, splits } = tallRuns([...tall.map(({ block }) => block), ...pictures.tall], grid)
     return {
       sheets,
-      chain: buildChain({
-        grid,
-        columnTop,
-        sheets,
-        omit: tallRuns(this.tallBlocks(), grid),
-        pictures: this.wrappedPictures(),
-      }),
+      chain: buildChain({ grid, columnTop, sheets, omit, pictures: pictures.placed }),
+      tables: tall.flatMap(({ el }, index) => (splitsByRows(el) ? [{ table: el, gaps: splits[index] }] : [])),
     }
   }
 
   private limit(columnTop: number): number {
-    const blocks = Array.from(this.view.dom.children) as HTMLElement[]
     return sheetLimit({
       columnTop,
-      blockHeight: blocks.reduce((total, block) => total + this.heightOf(block), 0),
-      blocks: blocks.length,
+      height: heightWithoutGaps(this.wrap!, this.view.dom as HTMLElement),
       inkReach: overlayOf(this.view.state).reduce((most, object) => Math.max(most, object.y + object.h), 0),
       grid: this.grid,
     })
   }
 
-  private tooTall(el: HTMLElement): boolean {
-    return el.offsetHeight > this.grid.contentHeight && this.heightOf(el) > this.grid.contentHeight
-  }
-
-  /** The height of a block as it would be with no gaps or reach added. */
-  private heightOf(el: HTMLElement): number {
-    if (el instanceof HTMLTableElement) return el.offsetHeight - gapRowsHeight(el)
-    return isHeading(el) ? headingHeight(el) : el.offsetHeight
-  }
-
-  private tallBlocks(): TallBlock[] {
-    const blocks: TallBlock[] = []
-    let last: HTMLElement | null = null
-    for (const el of Array.from(this.view.dom.querySelectorAll<HTMLElement>(UNITS))) {
-      if (last?.contains(el) || !this.tooTall(el)) continue
-      last = el
-      const firstRow = splitsByRows(el) ? tableRows(el)[0]?.offsetHeight : undefined
-      blocks.push({ top: this.flowTop(el), height: this.heightOf(el), firstRow })
-    }
-    return blocks
-  }
-
-  /** Where a block starts when nothing pushes it: under what comes before it. */
-  private flowTop(el: HTMLElement): number {
-    const before = el.previousElementSibling as HTMLElement | null
-    if (!before) return layoutTop(el.parentElement!, this.page!)
-    return layoutTop(before, this.page!) + this.heightOf(before)
-  }
-
-  private wrappedPictures(): WrappedPicture[] {
+  /** Wrapped pictures in source order, and those too tall to fit between two gaps at all. */
+  private wrappedPictures(): { placed: WrappedPicture[]; tall: TallBlock[] } {
     const { doc } = this.view.state
     const overlay = overlayOf(this.view.state)
+    const placed: WrappedPicture[] = []
+    const tall: TallBlock[] = []
     const pictures = overlay.filter((object) => isWrapped(object) && !object.pin)
-    if (!pictures.length) return []
+    if (!pictures.length) return { placed, tall }
     const inked = inkedBlocks(overlay)
     const at = new Map<string, number>()
     doc.descendants((node, pos) => {
       if (node.attrs.bid) at.set(node.attrs.bid as string, pos)
       return true
     })
-    const found: WrappedPicture[] = []
     for (const picture of pictures) {
       const pos = at.get(picture.a)
       if (pos == null || inked.has(picture.a) || this.inTaskItem(doc, pos)) continue
       const host = this.view.nodeDOM(pos)
       if (!(host instanceof HTMLElement)) continue
       const top = layoutTop(host, this.page!)
-      found.push({ pos, top, bottom: top + Math.max(0, picture.y) + picture.h })
+      // Its height on the page, which the view may have capped, rather than the one in the note.
+      const float = host.querySelector<HTMLElement>(`[data-wrap-id="${picture.id}"]`)
+      const height = Math.max(0, picture.y) + (float?.offsetHeight ?? picture.h)
+      if (height > this.grid.contentHeight) tall.push({ top, height })
+      else placed.push({ pos, top, bottom: top + height })
     }
-    return found.sort((a, b) => a.pos - b.pos)
+    return { placed: placed.sort((a, b) => a.pos - b.pos), tall }
   }
 
   /** A task item has a formatting context of its own, so a float in it can't reach the chain. */
@@ -375,32 +324,22 @@ class PageFlow {
     return false
   }
 
-  /** Row gaps for tables too tall for a sheet. Smaller tables simply move to the next sheet whole. */
-  private rowDecorations(): Decoration[] {
-    const { view, page, grid } = this
-    const found: Decoration[] = []
-    for (const table of Array.from(view.dom.querySelectorAll('table'))) {
-      if (!splitsByRows(table) || !this.tooTall(table)) continue
+  /** The gaps between rows of tables too tall for a sheet. Smaller tables move to the next sheet whole. */
+  private rowDecorations(tables: { table: HTMLTableElement; gaps: RowGap[] }[]): Decoration[] {
+    const { view } = this
+    return tables.flatMap(({ table, gaps }) => {
       const pos = view.posAtDOM(table, 0) - 1
       const node = view.state.doc.nodeAt(pos)
-      if (node?.type.name !== 'table') continue
-      let above = 0
-      const rows: Row[] = tableRows(table).map((row) => {
-        const before = row.previousElementSibling as HTMLElement | null
-        if (before?.classList.contains('pages-row-gap')) above += before.offsetHeight
-        const top = layoutTop(row, page!) - above
-        return { top, bottom: top + row.offsetHeight }
-      })
+      if (node?.type.name !== 'table') return []
       let columns = 0
       node.child(0).forEach((cell) => (columns += cell.attrs.colspan as number))
-      for (const gap of rowGaps(rows, grid)) {
+      return gaps.map((gap) => {
         let rowPos = pos + 1
         for (let index = 0; index < gap.index; index++) rowPos += node.child(index).nodeSize
         const id = `row-${gap.height}`
-        found.push(Decoration.widget(rowPos, rowGapWidget(columns, gap.height), { side: -1, ignoreSelection: true, key: id, id }))
-      }
-    }
-    return found
+        return Decoration.widget(rowPos, rowGapWidget(columns, gap.height), { side: -1, ignoreSelection: true, key: id, id })
+      })
+    })
   }
 
   /** A heading stays with the picture or table after it: its box reaches over the first of it. */
@@ -417,7 +356,7 @@ class PageFlow {
       const after = view.nodeDOM(pos + node.nodeSize)
       if (!(heading instanceof HTMLElement) || !(after instanceof HTMLElement)) return
       // A table too tall for a sheet starts on the same sheet if its first row fits.
-      const firstRow = splitsByRows(after) && this.tooTall(after) ? tableRows(after)[0]?.offsetHeight : undefined
+      const firstRow = splitsByRows(after) && tooTall(after, this.grid.contentHeight) ? tableRows(after)[0]?.offsetHeight : undefined
       const reach = keepHeight(headingHeight(heading), firstRow ?? after.offsetHeight, this.grid)
       if (reach == null) return
       const id = `keep-${reach}`
@@ -426,20 +365,24 @@ class PageFlow {
     return found
   }
 
-  private runDecorations(chain: ChainItem[]): Decoration[] {
+  private runs(chain: ChainItem[]): Map<number, ChainItem[]> {
     const runs = new Map<number, ChainItem[]>()
     for (const item of chain) {
       if (item.after != null) runs.set(item.after, [...(runs.get(item.after) ?? []), item])
     }
+    return runs
+  }
+
+  private runDecorations(runs: Map<number, ChainItem[]>): Decoration[] {
     return Array.from(runs, ([pos, items]) => {
-      const id = `run-${items.map((item) => `${item.sheet}:${item.spacer.toFixed(1)}`).join('/')}`
+      const id = `run-${items.map((item) => item.sheet).join('/')}`
       // After the picture's own widget, which has side -1.
       return Decoration.widget(pos + 1, runWidget(items), { side: -0.5, marks: [], ignoreSelection: true, key: id, id })
     })
   }
 
   /** Put a plan in place. Says whether anything changed. */
-  private apply({ sheets, chain }: { sheets: number; chain: ChainItem[] }): boolean {
+  private apply({ sheets, chain, tables }: Plan): boolean {
     this.sheets = sheets
     const { view } = this
     const first = chain.filter((item) => item.after == null)
@@ -449,12 +392,21 @@ class PageFlow {
       this.placed = placed
       boxes(this.chain!, first, 'div')
     }
-    const wanted = [...this.rowDecorations(), ...this.keepDecorations(), ...this.runDecorations(chain)]
+    const runs = this.runs(chain)
+    const wanted = [...this.rowDecorations(tables), ...this.keepDecorations(), ...this.runDecorations(runs)]
     const current = gapsKey.getState(view.state)!.gaps
-    if (describe(wanted) === describe(current.find())) return moved
-    const gaps = DecorationSet.create(view.state.doc, wanted)
-    view.dispatch(view.state.tr.setMeta(gapsKey, { gaps }).setMeta('addToHistory', false))
-    return true
+    if (describe(wanted) !== describe(current.find())) {
+      // ProseMirror hears about a moved caret on an event that may not have run yet, and a
+      // redraw puts the caret back where it last knew it: that would lose an arrow key.
+      view.dom.ownerDocument.dispatchEvent(new Event('selectionchange'))
+      const gaps = DecorationSet.create(view.state.doc, wanted)
+      view.dispatch(view.state.tr.setMeta(gapsKey, { gaps }).setMeta('addToHistory', false))
+      return true
+    }
+    // The same runs as last time, so they are in the same order in the note.
+    const items = Array.from(runs.values())
+    view.dom.querySelectorAll<HTMLElement>('.page-run').forEach((run, index) => updateRun(run, items[index]))
+    return moved
   }
 
   /**

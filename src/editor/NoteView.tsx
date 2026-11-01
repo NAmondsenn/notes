@@ -218,6 +218,12 @@ function NoteEditor({
   const [pagesFailed, setPagesFailed] = useState(false)
   const pagesOn = pagesWanted && !drawing && !pagesFailed
   const [sheets, setSheets] = useState({ pages: 1, current: 1 })
+  /** Whether the page on screen is laid out as sheets, which lags `pagesOn` until the commit. */
+  const pagesShown = useRef(pagesOn)
+  /** The text to hold still while the view changes. */
+  const place = useRef<Place | null>(null)
+  /** Where a pen touched, which is the text to hold still when it starts a drawing. */
+  const penY = useRef<number | null>(null)
   const libRef = useLatest(lib)
   const notifyRef = useLatest(notify)
 
@@ -384,9 +390,26 @@ function NoteEditor({
     }
   }, [editor, notifyRef])
 
+  // Taken during render, because this is the last moment the page is still laid out the old way.
+  if (editor && canvasEl && pagesOn !== pagesShown.current && !place.current) {
+    place.current = placeAt(editor, penY.current ?? canvasEl.getBoundingClientRect().top)
+  }
+
   useLayoutEffect(() => {
     editor?.commands.setPagesView(pagesOn)
+    pagesShown.current = pagesOn
+    penY.current = null
   }, [editor, pagesOn])
+
+  // Every commit until the frame ends: the scale and the sheet count follow in commits of their own.
+  useLayoutEffect(() => {
+    if (!editor || !canvasEl || !place.current) return
+    canvasEl.scrollTop += editor.view.coordsAtPos(place.current.pos).top - place.current.top
+    const frame = requestAnimationFrame(() => {
+      place.current = null
+    })
+    return () => cancelAnimationFrame(frame)
+  })
 
   const togglePages = () => {
     setPagesFailed(false)
@@ -397,7 +420,8 @@ function NoteEditor({
     setInk((previous) => (previous.has === next.has && previous.bottom === next.bottom ? previous : next))
   }, [])
 
-  const onPen = useCallback(() => {
+  const onPen = useCallback((y: number) => {
+    penY.current = y
     setDrawing(true)
     setDraw((current) => (current.finger ? { ...current, finger: false } : current))
   }, [setDraw])
@@ -952,6 +976,31 @@ function NoteEditor({
       )}
     </div>
   )
+}
+
+/** A place in the text and where it is on the screen. */
+interface Place {
+  pos: number
+  top: number
+}
+
+/**
+ * The block at a height on the screen, and the line in it if the browser can say, because a
+ * gap inside a paragraph goes with the view. While drawing the text doesn't take pointer
+ * events, so what the browser says may be nowhere near, and then the block has to do.
+ */
+function placeAt(editor: Editor, y: number): Place | null {
+  const { view } = editor
+  const column = view.dom.getBoundingClientRect()
+  if (y < column.top || y > column.bottom) return null
+  const block = Array.from(view.dom.children).find((el) => el.getBoundingClientRect().bottom > y)
+  if (!block) return null
+  const from = view.posAtDOM(block, 0)
+  const $from = view.state.doc.resolve(from)
+  const to = $from.depth ? $from.end(1) : from + (view.state.doc.nodeAt(from)?.nodeSize ?? 0)
+  const found = view.posAtCoords({ left: column.left + column.width / 2, top: y })?.pos
+  const pos = found != null && found >= from && found <= to ? found : from
+  return { pos, top: view.coordsAtPos(pos).top }
 }
 
 /** How much a full-size page has to shrink to fit the space it is shown in. */

@@ -87,7 +87,7 @@ function floatStyle(picture: Picture, host: Span): string {
   const outer = rest - gap < MIN_BESIDE ? Math.max(gap, rest) : gap
   const sides = onLeft ? `${outer}px ${WRAP_GAP}px ${inner}px` : `${inner}px ${WRAP_GAP}px ${outer}px`
   return (
-    `float:${onLeft ? 'left' : 'right'};width:${picture.w}px;height:${picture.h}px;` +
+    `--wrap-top:${top}px;float:${onLeft ? 'left' : 'right'};width:${picture.w}px;height:${picture.h}px;` +
     `margin:${top}px ${sides};shape-outside:inset(${top}px 0 0 0)`
   )
 }
