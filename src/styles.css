@@ -3065,6 +3065,20 @@ kbd {
   .doc p.is-editor-empty:first-child::before {
     content: none;
   }
+
+  /* Pages view on paper. The gaps between sheets are for the screen. */
+  .page-gaps,
+  .page-run,
+  .pages-row-gap,
+  .page.is-pages::before {
+    display: none !important;
+  }
+
+  .page.is-fixed.is-pages,
+  .page.is-fixed.is-pages.has-ink {
+    min-height: 0;
+    padding: 0;
+  }
 }
 
 /* ---------- Equations ---------- */
@@ -3333,3 +3347,93 @@ kbd {
 .study-prompt-btn.is-primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .study-prompt-error { margin: 8px 0 0; font-size: 12.5px; color: var(--ink-2); }
 @media print { .tidal { display: none; } }
+
+/* ---------- Pages view ---------- */
+
+/* A4 at full size: 794 by 1123, with Word's margins. Notes with ink keep the 626 px column,
+   because handwriting is measured across it. The sums are in editor/pagination.ts. */
+.page.is-fixed.is-pages {
+  min-height: calc(var(--sheets, 1) * 1147px - 24px);
+  padding: 96px 96px 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.page.is-fixed.is-pages.has-ink {
+  padding: 96px 84px 0;
+}
+
+/* The heading area sits lower on a sheet, by the difference in top margin. */
+.page.is-pages[data-paper] {
+  --paper-top: 178px;
+}
+
+/* The space between sheets, over any paper ruling. */
+.page.is-pages::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(to bottom, transparent 0, transparent 1123px, var(--canvas) 1123px, var(--canvas) 1147px);
+}
+
+.page-gaps {
+  pointer-events: none;
+}
+
+/* A zero-width float holds each gap down: a margin on the gap itself would keep text out of the sheet too. */
+.page-spacer {
+  float: left;
+  clear: left;
+  width: 0;
+}
+
+.page-gap {
+  float: left;
+  clear: left;
+  width: 100%;
+}
+
+/* A heading is a box the gaps can't split. It reaches one line further down than it looks, so it
+   moves on with the line after it, and the negative margin hands that space back. */
+.is-pages .doc :is(h1, h2, h3):not(.pages-wrap-host) {
+  display: flow-root;
+  min-width: 100%;
+  padding-bottom: 34px;
+  margin-bottom: -34px;
+}
+
+/* A block with ink stays whole. Without the minimum width it would squeeze in beside a gap. */
+.is-pages .doc .pages-whole:is(p, h1, h2, h3, ul, ol, blockquote, pre) {
+  display: flow-root;
+  min-width: 100%;
+}
+
+/* Code as an ordinary block, so that its lines step around the gaps. */
+.is-pages .doc pre {
+  overflow: visible;
+  white-space: pre-wrap;
+}
+
+/* Only here: a tall picture fits its sheet, with no change to the note. Ink on a picture is
+   placed against it, so a picture with ink keeps its size. */
+.is-pages .doc img:not(.pages-whole, .wrap-float) {
+  max-height: 930.52px;
+  object-fit: contain;
+}
+
+.pages-row-gap {
+  pointer-events: none;
+}
+
+.doc .pages-row-gap td {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/* A float, which can't sit above the gaps, would land at the end of the chain. */
+.is-pages .doc p.is-editor-empty:first-child::before {
+  float: none;
+  display: block;
+}

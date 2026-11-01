@@ -17,6 +17,7 @@ import {
   Ellipsis,
   FileDown,
   FilePlus2,
+  Files,
   FolderInput,
   ListTree,
   PanelLeft,
@@ -46,6 +47,7 @@ import { FindBar } from './FindBar'
 import { isMath, mathStorage } from './math'
 import { MathEditor, type MathTarget } from './MathEditor'
 import { imageFileToDataUrl, imageFiles } from './images'
+import { paginationStorage } from './paginationPlugin'
 import { Toolbar } from './Toolbar'
 import { DrawBar } from '../ink/DrawBar'
 import { overlayPictures } from '../ink/export'
@@ -210,6 +212,12 @@ function NoteEditor({
   const [canvasEl, setCanvasEl] = useState<HTMLElement | null>(null)
   const [pageEl, setPageEl] = useState<HTMLElement | null>(null)
   const [pageHeight, setPageHeight] = useState(0)
+  // Pages view is remembered per device. Drawing takes it off, because ink is only ever placed
+  // on the continuous page, and a note it couldn't lay out stays off until asked again.
+  const [pagesWanted, setPagesWanted] = useLocalState('folio.pages', false)
+  const [pagesFailed, setPagesFailed] = useState(false)
+  const pagesOn = pagesWanted && !drawing && !pagesFailed
+  const [sheets, setSheets] = useState({ pages: 1, current: 1 })
   const libRef = useLatest(lib)
   const notifyRef = useLatest(notify)
 
@@ -346,7 +354,7 @@ function NoteEditor({
   // A note with handwriting or free pictures keeps the layout of a full page,
   // shrunk to fit small screens, so that everything stays lined up with the text.
   const hasInk = ink.has || (editor != null && overlayOf(editor.state).length > 0)
-  const fixed = hasInk || drawing
+  const fixed = hasInk || drawing || pagesOn
   const fit = useFitScale(canvasEl, fixed)
   // On a small screen the page can be switched between fitting the width and full size.
   const [fullSize, setFullSize] = useState(false)
@@ -361,6 +369,29 @@ function NoteEditor({
     observer.observe(pageEl)
     return () => observer.disconnect()
   }, [pageEl, shrunk])
+
+  useLayoutEffect(() => {
+    if (!editor) return
+    const storage = paginationStorage(editor)
+    storage.onChange = () => setSheets({ pages: storage.pages, current: storage.current })
+    storage.onGiveUp = () => {
+      setPagesFailed(true)
+      notifyRef.current('Pages view turned off: this note could not be laid out on pages.')
+    }
+    return () => {
+      storage.onChange = null
+      storage.onGiveUp = null
+    }
+  }, [editor, notifyRef])
+
+  useLayoutEffect(() => {
+    editor?.commands.setPagesView(pagesOn)
+  }, [editor, pagesOn])
+
+  const togglePages = () => {
+    setPagesFailed(false)
+    setPagesWanted(!pagesOn)
+  }
 
   const onInkState = useCallback((next: InkState) => {
     setInk((previous) => (previous.has === next.has && previous.bottom === next.bottom ? previous : next))
@@ -598,6 +629,11 @@ function NoteEditor({
           <span className="status-words">
             {words.toLocaleString()} {words === 1 ? 'word' : 'words'}
           </span>
+          {pagesOn && (
+            <span className="status-pages">
+              Page {sheets.current} of {sheets.pages}
+            </span>
+          )}
           {!trashed && <span className={cx('status-save', saving && 'is-saving')}>{saving ? 'Saving…' : 'Saved'}</span>}
         </span>
         {fixed && fit < 1 && (
@@ -612,6 +648,17 @@ function NoteEditor({
             {fullSize ? <ZoomOut size={18} /> : <ZoomIn size={18} />}
           </button>
         )}
+        <button
+          type="button"
+          className={cx('icon-btn', pagesOn && 'is-active')}
+          aria-label="Pages view"
+          aria-pressed={pagesOn}
+          title="Pages view"
+          disabled={drawing}
+          onClick={togglePages}
+        >
+          <Files size={18} />
+        </button>
         <button
           type="button"
           className={cx('icon-btn', outlineOpen && 'is-active')}
@@ -777,11 +824,18 @@ function NoteEditor({
             className={cx(
               'page',
               fixed && 'is-fixed',
+              pagesOn && 'is-pages',
+              hasInk && 'has-ink',
               drawing && 'is-drawing',
               drawing && draw.finger && 'finger-draws',
               drawing && `tool-${draw.tool}`,
             )}
-            style={shrunk ? ({ transform: `scale(${scale})`, '--inv': 1 / scale } as CSSProperties) : undefined}
+            style={
+              {
+                ...(shrunk && { transform: `scale(${scale})`, '--inv': 1 / scale }),
+                ...(pagesOn && { '--sheets': sheets.pages }),
+              } as CSSProperties
+            }
           >
             <textarea
               ref={titleRef}
@@ -826,8 +880,10 @@ function NoteEditor({
             </div>
             <div
               className="doc-wrap"
-              style={fixed ? { minHeight: ink.bottom + (drawing ? 640 : 120) } : undefined}
+              style={fixed ? { minHeight: ink.bottom + (drawing ? 640 : pagesOn ? 0 : 120) } : undefined}
             >
+              {/* The floats that make the gaps between sheets. They come before the note, outside it. */}
+              <div className="page-gaps" aria-hidden="true" />
               <EditorContent className="doc-host" editor={editor} />
               {editor && (
                 <InkLayer
