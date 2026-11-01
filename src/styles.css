@@ -2368,7 +2368,13 @@ textarea {
 
 .summary-error p {
   flex: 1;
+  min-width: 0;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.summary:focus {
+  outline: none;
 }
 
 .summary-go {

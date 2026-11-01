@@ -18,6 +18,7 @@ const server = vi.hoisted(() => ({
   // What the sign-in state is, and who wants to hear when it changes.
   sync: 'synced' as string,
   listeners: new Set<() => void>(),
+  reads: 0,
 }))
 const json = (status: number, body: unknown) => ({ ok: status < 400, status, type: 'basic', json: async () => body }) as Response
 vi.mock('../lib/sync', async () => {
@@ -33,7 +34,8 @@ vi.mock('../lib/sync', async () => {
       ),
     syncNow: vi.fn(),
     serverFetch: (path: string, init?: RequestInit) => {
-    if (server.sync !== 'synced') return Promise.resolve(null)
+    if (server.sync !== 'synced' && server.sync !== 'syncing') return Promise.resolve(null)
+    if (init?.method !== 'POST') server.reads++
     if (server.offline || (server.noReads && init?.method !== 'POST')) return Promise.reject(new TypeError('Failed to fetch'))
     const url = new URL(path, 'http://x')
     const noteId = url.searchParams.get('note') ?? ''
@@ -89,6 +91,7 @@ beforeEach(async () => {
   server.offline = false
   server.noReads = false
   server.sync = 'synced'
+  server.reads = 0
   mod = await import('./SummaryPanel')
   host = document.createElement('div')
   document.body.append(host)
@@ -365,5 +368,71 @@ describe('SummaryPanel', () => {
     await settle()
     expect(text()).toContain('Found after signing in.')
     expect(text()).not.toContain("Can't check")
+  })
+
+  test('a sync round does not read the summary again, but signing in does', async () => {
+    const changeSync = (to: string) =>
+      act(async () => {
+        server.sync = to
+        server.listeners.forEach((fn) => fn())
+      })
+    await render('a')
+    await settle()
+    expect(server.reads).toBe(1)
+    await changeSync('syncing')
+    await changeSync('synced')
+    await changeSync('syncing')
+    await settle()
+    expect(server.reads).toBe(1)
+    // Locked, then signed in: one more read.
+    await changeSync('locked')
+    await settle()
+    const before = server.reads
+    await changeSync('synced')
+    await settle()
+    expect(server.reads).toBe(before + 1)
+  })
+
+  test('the summary on screen stays while the next read is made, even if storage keeps nothing', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    server.stored.set('a', made('a', 'Read from the server.'))
+    await render('a')
+    await settle()
+    expect(text()).toContain('Read from the server.')
+    // Signed out: the next read gets no answer, and what was shown is not taken away.
+    await act(async () => {
+      server.sync = 'locked'
+      server.listeners.forEach((fn) => fn())
+    })
+    await settle()
+    expect(text()).toContain('Read from the server.')
+  })
+
+  test('after dismissing a failure the focus goes to the Refresh or Summarise button', async () => {
+    await render('a')
+    await settle()
+    await fail()
+    const close = host.querySelector('[aria-label="Dismiss message"]') as HTMLButtonElement
+    close.focus()
+    expect(document.activeElement).toBe(close)
+    await act(async () => void close.click())
+    expect(alertText()).toBeNull()
+    expect(document.activeElement).toBe([...host.querySelectorAll('button')].find((b) => b.textContent === 'Summarise'))
+  })
+
+  test('the failure message comes before the summary text', async () => {
+    server.stored.set('a', made('a', 'The old one.'))
+    await render('a')
+    await settle()
+    await press('Refresh')
+    await settle()
+    await act(async () => server.posts[0].release(json(502, { error: 'GetFlashed can’t be reached right now.' })))
+    await settle()
+    const aside = host.querySelector('aside')!
+    const alert = aside.querySelector('[role="alert"]')!
+    const body = aside.querySelector('.summary-body')!
+    expect(alert.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })

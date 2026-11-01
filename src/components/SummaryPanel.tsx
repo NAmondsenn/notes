@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from '@tiptap/core'
 import { X } from 'lucide-react'
 import type { Library } from '../lib/library'
 import { useSyncState } from '../lib/sync'
-import type { SyncState } from '../lib/sync'
 import { cachedSummary, collectImages, hasPictures, hashText, loadSummary, requestSummary } from '../lib/summary'
 import type { NoteSummary } from '../lib/summary'
 import { RunFailure, dismissFailure, getRunState, startRun, subscribe } from '../lib/summaryRuns'
@@ -90,22 +89,29 @@ function newer(a: NoteSummary | null, b: NoteSummary | null): NoteSummary | null
 
 /**
  * The note's stored summary: what was kept here at once, then what the server has, now, after every
- * run, when the connection comes back, and when the sign-in state changes. The summary a run was
- * handed stands in when the server can't be asked, unless a later one is kept.
+ * run, when the connection comes back, and when he signs in or the server is reachable again
+ * (`canAsk`; the raw sync state would also read on every sync round). The summary a run was handed
+ * stands in when the server can't be asked, unless a later one is kept. A summary on screen stays
+ * there while the next read is in flight, even when storage keeps nothing.
  */
-function useStoredSummary(noteId: string, finished: number, online: boolean, sync: SyncState, made: NoteSummary | null): Stored {
+function useStoredSummary(noteId: string, finished: number, online: boolean, canAsk: boolean, made: NoteSummary | null): Stored {
   const [stored, setStored] = useState<Stored>(() => ({ noteId, summary: cachedSummary(noteId), status: 'loading' }))
   const madeRef = useLatest(made)
   useEffect(() => {
     const controller = new AbortController()
     const kept = newer(cachedSummary(noteId), madeRef.current)
-    setStored((was) => ({ noteId, summary: kept, status: was.noteId === noteId ? was.status : 'loading' }))
+    // For the same note, whatever is shown stays until the answer comes.
+    setStored((was) => (was.noteId === noteId ? { ...was, summary: newer(was.summary, kept) } : { noteId, summary: kept, status: 'loading' }))
     void loadSummary(noteId, controller.signal).then((found) => {
       if (controller.signal.aborted) return
-      setStored({ noteId, summary: found === undefined ? kept : found, status: found === undefined ? 'unknown' : 'known' })
+      setStored((was) => ({
+        noteId,
+        summary: found === undefined ? newer(was.noteId === noteId ? was.summary : null, kept) : found,
+        status: found === undefined ? 'unknown' : 'known',
+      }))
     })
     return () => controller.abort()
-  }, [noteId, finished, online, sync, madeRef])
+  }, [noteId, finished, online, canAsk, madeRef])
   return stored.noteId === noteId ? stored : { noteId, summary: cachedSummary(noteId), status: 'loading' }
 }
 
@@ -131,20 +137,41 @@ export function SummaryPanel({
 }) {
   const sync = useSyncState()
   const online = useOnline()
-  const { summary, status } = useStoredSummary(note.id, run.finished, online, sync, run.made)
+  const { summary, status } = useStoredSummary(note.id, run.finished, online, sync === 'syncing' || sync === 'synced', run.made)
   const outOfDate = summary != null && hashText(note.text) !== summary.textHash
   const reason = whyNot(note, editor, sync, online)
+  const goRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLElement>(null)
+  // A failure is above the summary; he pressed the button at the bottom, so bring the panel back to the top.
+  useEffect(() => {
+    if (run.error) panelRef.current?.scrollTo?.({ top: 0 })
+  }, [run.error])
+  // The message he closed was the focus; put it on the button that tries again (or the panel, if that is off).
+  const dismiss = () => {
+    run.dismiss()
+    const go = goRef.current
+    if (go && !go.disabled) go.focus()
+    else panelRef.current?.focus()
+  }
 
   return (
     <>
       <div className="scrim" onClick={onClose} />
-      <aside className="outline summary" aria-label="Summary">
+      <aside className="outline summary" aria-label="Summary" tabIndex={-1} ref={panelRef}>
         <div className="outline-head">
           <span>Summary</span>
           <button type="button" className="icon-btn" aria-label="Close summary" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
+        {run.error && (
+          <div className="summary-error" role="alert">
+            <p>{run.error}</p>
+            <button type="button" className="icon-btn" aria-label="Dismiss message" onClick={dismiss}>
+              <X size={14} />
+            </button>
+          </div>
+        )}
         {summary ? (
           <div className="summary-body">
             {outOfDate && <p className="summary-stale">Out of date</p>}
@@ -171,16 +198,8 @@ export function SummaryPanel({
             {run.step}
           </p>
         )}
-        {run.error && (
-          <div className="summary-error" role="alert">
-            <p>{run.error}</p>
-            <button type="button" className="icon-btn" aria-label="Dismiss message" onClick={run.dismiss}>
-              <X size={14} />
-            </button>
-          </div>
-        )}
         {reason && <p className="summary-meta">{reason}</p>}
-        <button type="button" className="btn is-primary summary-go" disabled={reason != null || run.step != null} onClick={run.start}>
+        <button ref={goRef} type="button" className="btn is-primary summary-go" disabled={reason != null || run.step != null} onClick={run.start}>
           {summary ? 'Refresh' : 'Summarise'}
         </button>
       </aside>
