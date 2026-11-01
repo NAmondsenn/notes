@@ -3,8 +3,19 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { overlayOf } from '../ink/extension'
-import { layerOf, type Overlay } from '../ink/model'
-import { buildChain, keepHeight, sheetGrid, sheetLimit, sheetsFor, tallRuns, type ChainItem, type RowGap, type TallBlock, type WrappedPicture } from './pagination'
+import { WRAP_GAP, layerOf, type Overlay } from '../ink/model'
+import {
+  buildChain,
+  keepHeight,
+  placePictures,
+  sheetGrid,
+  sheetLimit,
+  sheetsFor,
+  tallRuns,
+  type ChainItem,
+  type RowGap,
+  type WrappedPicture,
+} from './pagination'
 import { heightWithoutGaps, headingHeight, layoutTop, readTallBlocks, splitsByRows, tableRows, tooTall } from './paginationLayout'
 
 declare module '@tiptap/core' {
@@ -42,6 +53,8 @@ interface Plan {
   sheets: number
   chain: ChainItem[]
   tables: { table: HTMLTableElement; gaps: RowGap[] }[]
+  /** Where wrapped pictures go, and the elements to tell. */
+  floats: { el: HTMLElement; margin: number }[]
 }
 
 interface GapState {
@@ -167,6 +180,8 @@ class PageFlow {
       if (isOn(state)) this.start()
       else this.stop()
     } else if (this.page && (state.doc !== previous.doc || !state.selection.eq(previous.selection))) {
+      // A new edit is a new layout to settle, so the count of frames is for this one alone.
+      if (state.doc !== previous.doc) this.unsettled = 0
       this.schedule()
     }
   }
@@ -199,6 +214,7 @@ class PageFlow {
   private stop() {
     this.teardown()
     this.chain?.replaceChildren()
+    this.view.dom.querySelectorAll<HTMLElement>('img.wrap-float').forEach((el) => el.style.removeProperty('--wrap-y'))
     this.page = null
     this.sheets = 0
     this.unsettled = 0
@@ -268,14 +284,15 @@ class PageFlow {
     // The one check every way of running away has to pass. The limit comes from a height
     // read with the gaps taken out, so no block that grows because of the gaps can raise it.
     if (sheets > this.sheets && sheets > this.limit(columnTop)) return null
-    const dom = view.dom as HTMLElement
-    const tall = readTallBlocks(dom, page!, grid.contentHeight)
-    const pictures = this.wrappedPictures()
-    const { omit, splits } = tallRuns([...tall.map(({ block }) => block), ...pictures.tall], grid)
+    const tall = readTallBlocks(view.dom as HTMLElement, page!, grid.contentHeight)
+    const { omit, short, splits } = tallRuns(tall.map(({ block }) => block), grid)
+    const wrapped = this.wrappedPictures()
+    const pictures = placePictures(wrapped.map(({ picture }) => picture), wrap!.offsetWidth, grid)
     return {
       sheets,
-      chain: buildChain({ grid, columnTop, sheets, omit, pictures: pictures.placed }),
+      chain: buildChain({ grid, columnTop, sheets, omit, short, pictures }),
       tables: tall.flatMap(({ el }, index) => (splitsByRows(el) ? [{ table: el, gaps: splits[index] }] : [])),
+      floats: wrapped.map(({ el }, index) => ({ el, margin: pictures[index].margin })),
     }
   }
 
@@ -288,33 +305,41 @@ class PageFlow {
     })
   }
 
-  /** Wrapped pictures in source order, and those too tall to fit between two gaps at all. */
-  private wrappedPictures(): { placed: WrappedPicture[]; tall: TallBlock[] } {
+  /** Wrapped pictures whose floats share the chain's formatting context, in source order. */
+  private wrappedPictures(): { picture: WrappedPicture; el: HTMLElement }[] {
     const { doc } = this.view.state
     const overlay = overlayOf(this.view.state)
-    const placed: WrappedPicture[] = []
-    const tall: TallBlock[] = []
     const pictures = overlay.filter((object) => isWrapped(object) && !object.pin)
-    if (!pictures.length) return { placed, tall }
+    if (!pictures.length) return []
     const inked = inkedBlocks(overlay)
     const at = new Map<string, number>()
     doc.descendants((node, pos) => {
       if (node.attrs.bid) at.set(node.attrs.bid as string, pos)
       return true
     })
+    const found: { picture: WrappedPicture; el: HTMLElement }[] = []
     for (const picture of pictures) {
       const pos = at.get(picture.a)
       if (pos == null || inked.has(picture.a) || this.inTaskItem(doc, pos)) continue
       const host = this.view.nodeDOM(pos)
       if (!(host instanceof HTMLElement)) continue
-      const top = layoutTop(host, this.page!)
-      // Its height on the page, which the view may have capped, rather than the one in the note.
-      const float = host.querySelector<HTMLElement>(`[data-wrap-id="${picture.id}"]`)
-      const height = Math.max(0, picture.y) + (float?.offsetHeight ?? picture.h)
-      if (height > this.grid.contentHeight) tall.push({ top, height })
-      else placed.push({ pos, top, bottom: top + height })
+      const el = host.querySelector<HTMLElement>(`[data-wrap-id="${picture.id}"]`)
+      if (!el) continue
+      const style = getComputedStyle(el)
+      found.push({
+        el,
+        picture: {
+          pos,
+          hostTop: layoutTop(host, this.page!),
+          offset: Math.max(0, picture.y),
+          // As it is on the page, which the view may have capped, rather than as it is in the note.
+          height: el.offsetHeight + WRAP_GAP,
+          width: el.offsetWidth + (parseFloat(style.marginLeft) || 0) + (parseFloat(style.marginRight) || 0),
+          side: style.float === 'right' ? 'right' : 'left',
+        },
+      })
     }
-    return { placed: placed.sort((a, b) => a.pos - b.pos), tall }
+    return found.sort((a, b) => a.picture.pos - b.picture.pos)
   }
 
   /** A task item has a formatting context of its own, so a float in it can't reach the chain. */
@@ -382,13 +407,21 @@ class PageFlow {
   }
 
   /** Put a plan in place. Says whether anything changed. */
-  private apply({ sheets, chain, tables }: Plan): boolean {
+  private apply({ sheets, chain, tables, floats }: Plan): boolean {
     this.sheets = sheets
     const { view } = this
+    let moved = false
+    for (const { el, margin } of floats) {
+      const wanted = `${margin}px`
+      if (el.style.getPropertyValue('--wrap-y') === wanted) continue
+      // A widget of ours, and it would be redrawn with the paragraph if this went through a transaction.
+      el.style.setProperty('--wrap-y', wanted)
+      moved = true
+    }
     const first = chain.filter((item) => item.after == null)
     const placed = JSON.stringify(first)
-    const moved = placed !== this.placed
-    if (moved) {
+    if (placed !== this.placed) {
+      moved = true
       this.placed = placed
       boxes(this.chain!, first, 'div')
     }

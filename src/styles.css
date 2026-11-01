@@ -3431,9 +3431,9 @@ kbd {
     object-fit: contain;
   }
 
-  /* Likewise beside the text, where the room above the picture counts too. */
+  /* Likewise beside the text, with room for the space kept clear below the picture. */
   .is-pages .doc :not(.pages-whole) > img.wrap-float {
-    max-height: max(160px, calc(930px - var(--wrap-top, 0px)));
+    max-height: 916px;
     object-fit: contain;
   }
 
@@ -3459,9 +3459,9 @@ kbd {
   }
 }
 
-/* The top bar has no room for the readout on a phone, and the note options matter more. */
+/* A phone has room for the readout or the save state beside the buttons, and the word count has gone already. */
 @media (max-width: 480px) {
-  .status-pages {
+  .status:has(.status-pages) .status-save {
     display: none;
   }
 }

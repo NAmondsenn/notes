@@ -87,8 +87,9 @@ function floatStyle(picture: Picture, host: Span): string {
   const outer = rest - gap < MIN_BESIDE ? Math.max(gap, rest) : gap
   const sides = onLeft ? `${outer}px ${WRAP_GAP}px ${inner}px` : `${inner}px ${WRAP_GAP}px ${outer}px`
   return (
-    `--wrap-top:${top}px;float:${onLeft ? 'left' : 'right'};width:${picture.w}px;height:${picture.h}px;` +
-    `margin:${top}px ${sides};shape-outside:inset(${top}px 0 0 0)`
+    `float:${onLeft ? 'left' : 'right'};width:${picture.w}px;height:${picture.h}px;` +
+    // Pages view moves the picture by setting --wrap-y, when its sheet is not its paragraph's.
+    `margin:var(--wrap-y, ${top}px) ${sides};shape-outside:inset(var(--wrap-y, ${top}px) 0 0 0)`
   )
 }
 

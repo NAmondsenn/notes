@@ -6,6 +6,7 @@ import {
   MAX_SHEETS,
   buildChain,
   keepHeight,
+  placePictures,
   rowGaps,
   sheetGrid,
   sheetLimit,
@@ -81,6 +82,13 @@ describe('buildChain', () => {
     expect(buildChain({ grid, columnTop: 200, sheets: 1_000_000 }).length).toBeLessThanOrEqual(MAX_SHEETS)
     expect(buildChain({ grid, columnTop: 200, sheets: Number.POSITIVE_INFINITY }).length).toBeLessThanOrEqual(MAX_SHEETS)
     expect(buildChain({ grid, columnTop: 200, sheets: Number.NaN }).length).toBe(2)
+  })
+
+  test('starts a gap late if a block runs into it', () => {
+    const chain = buildChain({ grid, columnTop: 200, sheets: 2, short: new Map([[0, grid.contentBottom(0) + 50]]) })
+    expect(chain[0].spacer).toBeCloseTo(grid.contentBottom(0) + 50 - 200)
+    expect(chain[0].gap).toBeCloseTo(grid.band - 50, 1)
+    expect(chain[1].spacer).toBeCloseTo(grid.contentHeight, 1)
   })
 
   test('leaves out the gaps a tall block runs through, and keeps the rest on the grid', () => {
@@ -160,7 +168,34 @@ describe('tallRuns', () => {
   })
 
   test('a block already at the top of a sheet stays there', () => {
-    expect(omitted([{ top: grid.contentTop(2), height: 1000 }])).toEqual([2])
+    expect(omitted([{ top: grid.contentTop(2), height: 1200 }])).toEqual([2])
+  })
+
+  test('a block ending in the space between sheets keeps the rest of that gap', () => {
+    // Text after it has to go on to the next sheet, not land in the margin.
+    const height = grid.contentHeight + 60
+    const { omit, short } = tallRuns([{ top: grid.contentTop(0), height }], grid)
+    expect([...omit]).toEqual([])
+    expect(short.get(0)).toBeCloseTo(grid.contentTop(0) + height + 1)
+  })
+
+  test('tables are worked out top-down, each from where the one before really ends', () => {
+    // All pushed past the end of the chain, one after another, as they are on opening: the first
+    // pass has to bring every one of them back, not just the first.
+    const table = rows(30)
+    const far = 500_000
+    const blocks = [0, 1, 2, 3].map((i) => ({ top: i ? far + i * 1240 : 400, bottom: far + i * 1240 + 1200, height: 1200, rows: table }))
+    const { omit } = tallRuns(blocks, grid)
+    expect(Math.max(...omit)).toBeLessThan(10)
+  })
+
+  test('a table already in place is left where it is', () => {
+    const first = { top: 400, height: 1400, rows: rows(35) }
+    const gaps = tallRuns([first], grid).splits[0]
+    const bottom = 400 + 1400 + gaps.reduce((total, gap) => total + gap.height, 0)
+    const second = { top: bottom + 40, bottom: bottom + 1440, height: 1400, rows: rows(35) }
+    const alone = tallRuns([second], grid)
+    expect(tallRuns([{ ...first, bottom }, second], grid).splits[1]).toEqual(alone.splits[0])
   })
 
   test('a tall table starts where it is when its first row fits', () => {
@@ -181,11 +216,80 @@ describe('tallRuns', () => {
     expect([...omit]).toEqual([0, 1, 2, 3, 4])
   })
 
-  test('a table ending just above a gap leaves that gap in', () => {
-    const height = grid.contentHeight * 2 - 100
-    const { omit } = tallRuns([{ top: grid.contentTop(0), height, rows: [{ top: 0, bottom: 800 }, { top: 800, bottom: height }] }], grid)
-    expect(omit.has(1)).toBe(true)
-    expect(omit.has(2)).toBe(false)
+  test('a table ending part-way down a sheet leaves the gap at its foot', () => {
+    const { omit } = tallRuns([{ top: grid.contentTop(0), height: 1200, rows: rows(3, 400) }], grid)
+    expect(omit.has(0)).toBe(true)
+    expect(omit.has(1)).toBe(false)
+  })
+})
+
+describe('placePictures', () => {
+  const picture = (hostTop: number, offset: number, height = 300, pos = 5, side: 'left' | 'right' = 'right') => ({ pos, hostTop, offset, height, width: 280, side })
+  const place = (...pictures: Parameters<typeof placePictures>[0]) => placePictures(pictures, 602, grid)
+
+  test('a picture that fits stays where it was put', () => {
+    const [placed] = place(picture(300, 40))
+    expect(placed).toEqual({ pos: 5, top: 300, bottom: 640, margin: 40 })
+  })
+
+  test('a picture crossing the foot of a sheet moves to the top of the next', () => {
+    const top = grid.contentBottom(0) - 100
+    expect(place(picture(top, 12))[0]).toEqual({ pos: 5, top: grid.contentTop(1), bottom: grid.contentTop(1) + 300, margin: 0 })
+  })
+
+  test('a picture deep in a long paragraph stays with its text, not past the last sheet', () => {
+    // Text below a gap has moved down by the gap, so the picture goes with it.
+    const [placed] = place(picture(208, 1000, 200))
+    const wanted = 208 + 1000 + grid.band
+    expect(placed.top).toBe(grid.contentTop(1))
+    expect(placed.margin).toBeCloseTo(wanted - grid.contentTop(1))
+    expect(placed.bottom).toBeCloseTo(wanted + 200)
+  })
+
+  test('how deep it is makes no difference to its size', () => {
+    expect(place(picture(208, 800, 200))[0].bottom - place(picture(208, 800, 200))[0].margin - place(picture(208, 800, 200))[0].top).toBe(200)
+  })
+
+  test('a picture as tall as a sheet still finishes', () => {
+    const [placed] = place(picture(500, 300, grid.contentHeight + 200))
+    expect(placed.top).toBe(grid.contentTop(1))
+  })
+
+  test('a picture with no room beside the one before goes below it', () => {
+    const first = picture(300, 0, 300, 5)
+    const second = { ...picture(350, 0, 200, 9), width: 400 }
+    const [one, two] = place(first, second)
+    expect(two.top).toBe(one.bottom)
+  })
+
+  test('a picture with room beside the one before stays level with it', () => {
+    const [, two] = place(picture(300, 0, 300, 5), picture(350, 0, 200, 9))
+    expect(two.top).toBe(350)
+  })
+
+  test('a third picture goes below the pair that fills the column', () => {
+    const [, , three] = place(picture(300, 0, 300, 5, 'left'), picture(310, 0, 300, 7, 'right'), picture(320, 0, 100, 9, 'left'))
+    expect(three.top).toBe(600)
+  })
+
+  test('on one side, a picture goes beside the last one or below it, never back past it', () => {
+    // The first has ended, but the second still reaches to the middle, and there is no room past it.
+    const left = (hostTop: number, height: number, pos: number) => ({ ...picture(hostTop, 0, height, pos, 'left'), width: 284 })
+    const [, two, three] = placePictures([left(208, 300, 5), left(271, 300, 7), left(520, 100, 9)], 626, grid)
+    expect(two.top).toBe(271)
+    expect(three.top).toBe(two.bottom)
+  })
+
+  test('a float cannot sit higher than one before it in the note', () => {
+    const [, two] = place(picture(600, 200, 100, 5), picture(300, 0, 100, 9))
+    expect(two.top).toBeGreaterThanOrEqual(600)
+  })
+
+  test('pushed down by the one before, it still moves on if it no longer fits', () => {
+    const first = picture(grid.contentBottom(0) - 400, 0, 300, 5)
+    const second = { ...picture(grid.contentBottom(0) - 390, 0, 300, 9), width: 400 }
+    const [, two] = place(first, second)
+    expect(two.top).toBe(grid.contentTop(1))
   })
 })
 
@@ -428,6 +532,22 @@ describe('Pagination', () => {
     runFrames(500)
     expect(onGiveUp).toHaveBeenCalledTimes(1)
     expect(frames).toHaveLength(0)
+  })
+
+  test('a new edit starts the count again, so a run of edits is not taken for a layout that never settles', () => {
+    const onGiveUp = vi.fn()
+    paginationStorage(editor).onGiveUp = onGiveUp
+    let flip = false
+    wrapHeight = () => ((flip = !flip) ? 1500 : 2800)
+    editor.commands.setPagesView(true)
+    for (let key = 0; key < 40; key++) {
+      runFrames(6)
+      editor.commands.insertContent('x')
+    }
+    expect(onGiveUp).not.toHaveBeenCalled()
+    // And left alone, it still gives up.
+    runFrames(500)
+    expect(onGiveUp).toHaveBeenCalledTimes(1)
   })
 
   test('a block too tall for a sheet leaves out its gaps, and a stable note stops measuring', () => {

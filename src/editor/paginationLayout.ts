@@ -97,7 +97,7 @@ export function readTallBlocks(dom: HTMLElement, page: HTMLElement, contentHeigh
     if (last?.contains(el) || !tooTall(el, contentHeight)) continue
     last = el
     const rows = splitsByRows(el) ? naturalRows(el) : undefined
-    found.push({ el, block: { top: flowTop(el, page), height: blockHeight(el), rows } })
+    found.push({ el, block: { top: flowTop(el, page), height: blockHeight(el), bottom: layoutTop(el, page) + el.offsetHeight, rows } })
   }
   return found
 }
