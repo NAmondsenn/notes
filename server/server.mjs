@@ -14,7 +14,7 @@
  *   HOST            address to listen on        (default: 0.0.0.0)
  *   TIDAL_URL       Tidal's address, e.g. http://127.0.0.1:8790 (optional)
  *   TIDAL_SYNC_KEY  the key Tidal was given; with TIDAL_URL, notebooks stay in step with Tidal's subjects
- *   FLASHCARDS_URL  GetFlashed's address, e.g. http://127.0.0.1:3000 (optional); with TIDAL_SYNC_KEY, notes can be summarised
+ *   FLASHCARDS_URL  GetFlashed's address, e.g. http://127.0.0.1:3005 (optional); with TIDAL_SYNC_KEY, notes can be summarised
  *   FLASHCARDS_TIMEOUT_MS  how long to wait for a summary (default: 100000, a little over GetFlashed's own 90 seconds)
  *   FLASHCARDS_UPLOAD_TIMEOUT_MS  how long the browser has to send its summary request (default: 60000)
  */
