@@ -717,9 +717,15 @@ setInterval(() => {
   for (const key of failures.keys()) recentFailures(key)
 }, LOGIN_WINDOW).unref()
 
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+
 function addressOf(req) {
-  // Behind a Cloudflare Tunnel the visitor's address arrives in this header.
-  return String(req.headers['cf-connecting-ip'] ?? req.socket.remoteAddress ?? 'unknown')
+  const peer = req.socket.remoteAddress ?? 'unknown'
+  // Behind a Cloudflare Tunnel the visitor's address arrives in this header. The tunnel runs on this
+  // machine, so only a connection from here is believed: anyone else could send any value and so
+  // never reach the timeout. (A tunnel pointed at this machine's own address connects from that address.)
+  const fromHere = LOOPBACK.has(peer) || peer === req.socket.localAddress
+  return String((fromHere && req.headers['cf-connecting-ip']) || peer)
 }
 
 function samePassword(given) {

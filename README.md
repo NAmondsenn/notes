@@ -206,10 +206,12 @@ signed out and asks for the new password, and any sign-in timeout is cleared. It
 password: the other lines of `/etc/notes.env` (the Tidal and GetFlashed settings) are kept, and your
 notes are not touched. (Or edit `/etc/notes.env` yourself and run `systemctl restart notes`.)
 
-Wrong passwords are rate-limited: after five wrong tries from one place, sign-in is paused for
-a minute, and the wait doubles with each further try (up to an hour). A correct password clears
-it. The pause is per visitor, so it can't lock you out of your own server for long, and the
-reset above always works regardless.
+Wrong passwords are rate-limited: after five wrong tries from one place within 15 minutes,
+sign-in is paused for a minute, and the wait doubles with each further try. Tries older than 15
+minutes are forgotten, so a pause never lasts longer than that. A correct password clears it. The
+pause is per visitor: the tunnel runs on the server's own machine and passes on each visitor's
+address, and a connection from anywhere else is counted by its own address, whatever it claims. So
+it can't lock you out of your own server for long, and the reset above always works regardless.
 
 ### Lock it down to the tunnel only
 

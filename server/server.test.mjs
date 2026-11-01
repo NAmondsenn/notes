@@ -875,3 +875,76 @@ test('a picture whose upload is cut off, or whose length is wrong, is not stored
     await notes.stop()
   }
 })
+
+/* ---------- Signing in: who counts as the visitor ---------- */
+
+/**
+ * One try at signing in; resolves to the status. `from` is the address the connection is made from, and
+ * `as` is what the cf-connecting-ip header claims. The tunnel runs on the server's own machine and sets
+ * that header to the real visitor, so only a connection from that machine is believed about it.
+ */
+function tryPassword(base, password, { from, as } = {}) {
+  const body = JSON.stringify({ password })
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      `${base}/api/login`,
+      {
+        method: 'POST',
+        localAddress: from,
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...(as ? { 'cf-connecting-ip': as } : {}) },
+      },
+      async (res) => {
+        for await (const chunk of res) void chunk
+        resolve(res.statusCode)
+      },
+    )
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
+test('sign-in timeout: a connection from elsewhere cannot name a new visitor each try', async (t) => {
+  const notes = await startNotes()
+  try {
+    // 127.0.0.2 stands in for someone on the LAN: it is not the tunnel's address (127.0.0.1) or the server's own.
+    const statuses = []
+    try {
+      for (let i = 1; i <= 7; i++) statuses.push(await tryPassword(notes.base, 'wrong password', { from: '127.0.0.2', as: `198.51.100.${i}` }))
+    } catch (err) {
+      if (err.code === 'EADDRNOTAVAIL') return t.skip('this machine cannot connect from 127.0.0.2')
+      throw err
+    }
+    // The fifth wrong try is the one that starts the timeout, so it is answered 429 already.
+    assert.deepEqual(statuses, [401, 401, 401, 401, 429, 429, 429], 'the header is ignored, so five tries start the timeout')
+  } finally {
+    await notes.stop()
+  }
+})
+
+test('sign-in timeout: through the tunnel each visitor is timed out on their own', async () => {
+  const notes = await startNotes()
+  try {
+    for (let i = 0; i < 4; i++) assert.equal(await tryPassword(notes.base, 'wrong password', { as: '198.51.100.1' }), 401)
+    assert.equal(await tryPassword(notes.base, 'wrong password', { as: '198.51.100.1' }), 429, 'the fifth wrong try pauses this visitor')
+    assert.equal(await tryPassword(notes.base, PASSWORD, { as: '198.51.100.2' }), 200, 'another visitor is not paused')
+  } finally {
+    await notes.stop()
+  }
+})
+
+test("sign-in timeout: a tunnel that reaches the server by its LAN address is believed too", async (t) => {
+  const lan = Object.values(os.networkInterfaces())
+    .flat()
+    .find((a) => a && a.family === 'IPv4' && !a.internal)?.address
+  if (!lan) return t.skip('this machine has no address besides loopback')
+  // A tunnel on the server's own machine that is pointed at http://<this machine's address>:8787.
+  const notes = await startNotes({ HOST: '0.0.0.0' })
+  const base = notes.base.replace('127.0.0.1', lan)
+  try {
+    for (let i = 0; i < 4; i++) assert.equal(await tryPassword(base, 'wrong password', { as: '198.51.100.1' }), 401)
+    assert.equal(await tryPassword(base, 'wrong password', { as: '198.51.100.1' }), 429)
+    assert.equal(await tryPassword(base, PASSWORD, { as: '198.51.100.2' }), 200)
+  } finally {
+    await notes.stop()
+  }
+})
