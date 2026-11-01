@@ -152,6 +152,26 @@ Open the hostname on each device, enter the password once, and install the app:
 
 The sidebar shows the sync state. Settings → *Stop syncing on this device* signs a device out; its notes stay on it.
 
+### Linking Tidal and GetFlashed
+
+Notes can work with two of the other study apps run beside it: Tidal (a study timer that keeps the list of subjects) and GetFlashed (flashcards). Both are optional. Each is switched on by lines in `/etc/notes.env`, below `NOTES_PASSWORD`. Restart Notes after changing them:
+
+```bash
+systemctl restart notes
+```
+
+| Setting | What it is |
+| --- | --- |
+| `TIDAL_URL` | Tidal's address as this server reaches it, for example `http://127.0.0.1:8790`. |
+| `TIDAL_SYNC_KEY` | The key Notes uses to talk to Tidal and to GetFlashed. It must be the same key that Tidal and GetFlashed hold, and at least 32 characters (Tidal refuses a shorter one). |
+| `FLASHCARDS_URL` | GetFlashed's address as this server reaches it, for example `http://127.0.0.1:3005`. |
+| `FLASHCARDS_TIMEOUT_MS` | How long to wait for GetFlashed to make a summary. Default `100000` (100 seconds), a little over GetFlashed's own 90. |
+| `FLASHCARDS_UPLOAD_TIMEOUT_MS` | How long the browser has to send its summary request. Default `60000` (60 seconds). |
+
+`TIDAL_URL` and `TIDAL_SYNC_KEY` together link Notes to Tidal; `FLASHCARDS_URL` and `TIDAL_SYNC_KEY` together link it to GetFlashed. Make the key once (for example with `openssl rand -hex 24`) and give the same value to all three apps. Tidal takes it as its own `TIDAL_SYNC_KEY`, and needs `FLASHCARDS_PUBLIC_URL` too if Notes is to link a folder to its deck.
+
+Leave a pair out and that link is simply off, with no error: with no `TIDAL_URL` or no `TIDAL_SYNC_KEY`, `/api/tidal` answers 404 and none of Tidal's parts show in the app; with no `FLASHCARDS_URL` or no `TIDAL_SYNC_KEY`, `/api/summary` answers 404. The server's log says `Notebooks stay in step with Tidal's subjects` on start when the Tidal link is on. `notes-set-password` keeps these lines when it changes the password.
+
 ### Looking after it
 
 - **Back up** `/var/lib/notes`. That folder is all of your notes: `records/` holds the notes and `assets/` their pictures.
