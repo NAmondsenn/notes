@@ -66,17 +66,29 @@ This builds the app and creates `notes-server.tgz` with everything the server ne
 
 ### 2. Set up the container
 
-In a new Proxmox container (Debian 12 or 13, or Ubuntu; 1 core, 512 MB and a few GB of disk are plenty), as root:
+In a new Proxmox container (Debian 12 or 13, or Ubuntu; 1 core, 512 MB and a few GB of disk are plenty), first give the notes a disk of their own. On the Proxmox host, add a 5 GB volume from `<storage>` (any storage that can hold container disks), mounted where the notes are kept:
+
+```bash
+pct set <id> -mp0 <storage>:5,mp=/var/lib/notes,backup=1
+```
+
+This is the `mp0` that `pct resize <id> mp0` grows later (see *Looking after it*), and `backup=1` puts it in the container's backups. Skip it and the notes sit on the container's root disk, where there is no `mp0` to resize.
+
+Then, in the container, as root:
 
 ```bash
 apt update && apt install -y nodejs
 ```
 
+`df -h /var/lib/notes` should list a disk of its own. If it lists the root disk, restart the container (`pct reboot <id>` on the host) so the volume is mounted, and check again.
+
 Copy `notes-server.tgz` into the container (for example `scp` it to the Proxmox host and `pct push <id> notes-server.tgz /root/notes-server.tgz`), then:
 
 ```bash
-useradd --system --home /var/lib/notes --create-home --shell /usr/sbin/nologin notes && chmod 700 /var/lib/notes
+useradd --system --home /var/lib/notes --create-home --shell /usr/sbin/nologin notes && chown notes:notes /var/lib/notes && chmod 700 /var/lib/notes
 ```
+
+`useradd` warns that the home directory already exists. That is the new volume, so the warning is harmless.
 
 ```bash
 mkdir -p /opt/notes && tar -xzf /root/notes-server.tgz -C /opt/notes --no-same-owner
