@@ -40,6 +40,8 @@ A clean, free word processor for organised notes. It runs in any modern browser,
 
 ## Run it on this computer
 
+You need Node 22.13 or newer (check with `node --version`). The packages in `package-lock.json` ask for it, `pdfjs-dist` among them, and `package.json` says so under `engines`. This applies to building the app and running its tests, not to the sync server below.
+
 ```bash
 npm install
 ```
@@ -72,7 +74,7 @@ Without that file those five are skipped and the rest still run.
 
 ## Sync between devices
 
-Notes comes with a small server that serves the app and keeps your notes in step across every device you sign in on. It needs only Node 18 or newer, has no other dependencies, and stores notes as plain files.
+Notes comes with a small server that serves the app and keeps your notes in step across every device you sign in on. It runs on Node 18 or newer (the container's own `nodejs` will do; the newer Node above is for building the app), has no other dependencies, and stores notes as plain files.
 
 Each device keeps its own full copy and works offline; changes are sent when it is next online. If the same note is edited on two devices before they sync, both versions are kept: one stays as the note, the other appears beside it as "(conflicted copy)".
 
