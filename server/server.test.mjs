@@ -1,5 +1,7 @@
-// Starts the real Notes server (and the real Tidal server, from ~/work/tidal) as child processes on
+// Starts the real Notes server (and, for the folder tests, the real Tidal server) as child processes on
 // free ports with temporary data, and checks how folders reach Tidal and how Tidal changes come back.
+// The Tidal server is ../tidal/server/server.mjs, or the file named in TIDAL_SERVER. Without it the five
+// folder tests are skipped and the rest still run.
 // Run with: npm run test:server
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -15,6 +17,9 @@ import { fileURLToPath } from 'node:url'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const NOTES_SERVER = path.join(HERE, 'server.mjs')
 const TIDAL_SERVER = process.env.TIDAL_SERVER ?? path.resolve(HERE, '../../tidal/server/server.mjs')
+const tidalAvailable = fs.existsSync(TIDAL_SERVER)
+// Skip, never fail, where the tidal repo isn't beside this one (a CI run, a fresh clone).
+const needsTidal = { skip: !tidalAvailable && `the Tidal server file is not at ${TIDAL_SERVER}` }
 const PASSWORD = 'test-password-1'
 const SYNC_KEY = 'k'.repeat(40)
 const DEVICE = 'test-device'
@@ -168,17 +173,17 @@ async function startRig() {
 
 let rig
 before(async () => {
-  rig = await startRig()
+  if (tidalAvailable) rig = await startRig()
 })
 after(async () => {
-  await rig.stop()
+  await rig?.stop()
 })
 
 // Notebooks used by every test below; each test uses its own ids so they can share the servers.
 const lastRoundWith = (id) => [...rig.rounds].reverse().find((r) => r.sent.items.some((i) => i.id === id))
 const live = async () => (await rig.subjects()).map((s) => s.name).sort()
 
-test('subfolder never becomes a subject', async () => {
+test('subfolder never becomes a subject', needsTidal, async () => {
   const maths = rig.notebook('sf-maths', 'Maths Sf')
   const algebra = rig.notebook('sf-algebra', 'Algebra Sf', 'sf-maths')
   const linear = rig.notebook('sf-linear', 'Linear Sf', 'sf-algebra')
@@ -205,7 +210,7 @@ test('subfolder never becomes a subject', async () => {
   for (const n of ['Algebra Sf', 'Linear Sf', 'Orphan Sf', 'Templates']) assert.ok(!names.includes(n), `${n} is not a subject`)
 })
 
-test('removing a subject trashes notes in its subfolders', async () => {
+test('removing a subject trashes notes in its subfolders', needsTidal, async () => {
   const batch = [
     rig.notebook('rm-maths', 'Maths Rm'),
     rig.notebook('rm-algebra', 'Algebra Rm', 'rm-maths'),
@@ -240,7 +245,7 @@ test('removing a subject trashes notes in its subfolders', async () => {
   assert.ok(!(await live()).includes('Maths Rm'))
 })
 
-test('an update keeps parentId', async () => {
+test('an update keeps parentId', needsTidal, async () => {
   // Tidal renames a subject: the notebook record is rewritten, and nothing else about it or its subfolders changes.
   const batch = [
     rig.notebook('up-maths', 'Maths Up', null),
@@ -261,7 +266,7 @@ test('an update keeps parentId', async () => {
   assert.equal(records['notebook:up-algebra'].name, 'Algebra Up')
 })
 
-test('deleting a subfolder never deletes a subject', async () => {
+test('deleting a subfolder never deletes a subject', needsTidal, async () => {
   const maths = rig.notebook('dl-maths', 'Maths Dl')
   const algebra = rig.notebook('dl-algebra', 'Algebra Dl', 'dl-maths')
   await rig.sync([maths, algebra, rig.note('dl-n1', 'dl-algebra')])
@@ -277,7 +282,7 @@ test('deleting a subfolder never deletes a subject', async () => {
   assert.ok((await rig.records())['notebook:dl-maths'], 'and so is its folder')
 })
 
-test('two devices: folder moves and subtree deletes cross in any order and no note is lost', async () => {
+test('two devices: folder moves and subtree deletes cross in any order and no note is lost', needsTidal, async () => {
   const at = (n) => T + n
   const pieces = (r) => Object.fromEntries(r.accepted.map((a) => [`${a.kind}:${a.id}`, a.seq]))
   const nb = (id, parentId, updatedAt = T) => rig.notebook(id, id, parentId, { updatedAt })

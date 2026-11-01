@@ -50,6 +50,26 @@ npm run dev
 
 Then open http://localhost:5173.
 
+## Tests
+
+```bash
+npm test
+```
+
+runs the app's tests (Vitest, under `src/`). The server has its own tests:
+
+```bash
+npm run test:server
+```
+
+These start the real Notes server on free ports with temporary data. Five of them also start the real Tidal server, so they need its file: `../tidal/server/server.mjs` (the `tidal` repo checked out beside this one), or the path in `TIDAL_SERVER`:
+
+```bash
+TIDAL_SERVER=/path/to/tidal/server/server.mjs npm run test:server
+```
+
+Without that file those five are skipped and the rest still run.
+
 ## Sync between devices
 
 Notes comes with a small server that serves the app and keeps your notes in step across every device you sign in on. It needs only Node 18 or newer, has no other dependencies, and stores notes as plain files.
