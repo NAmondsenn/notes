@@ -91,7 +91,6 @@ export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; 
   const act = async (action: string, extra: Record<string, unknown> = {}, quiet = false): Promise<boolean> => {
     setBusy(true)
     setError('')
-    const ticket = tidalTicket()
     try {
       const res = await serverFetch('/tidal', {
         method: 'POST',
@@ -100,7 +99,7 @@ export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; 
       })
       if (!res) return false
       const body = await res.json().catch(() => ({}))
-      if (res.ok) apply(body, ticket)
+      if (res.ok) apply(body)   // ticketed on arrival: a poll sent after the action can be answered before it, and this reply is then the newest word
       else if (!quiet) setError(body.error ?? 'Tidal didn’t answer.')
       return res.ok
     } catch {

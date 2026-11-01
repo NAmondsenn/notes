@@ -179,18 +179,24 @@ describe('answers that arrive out of order', () => {
     expect(seen.current?.data?.timer.idle).toBe(false)
   })
 
-  test('an action answered after a newer poll is dropped; one without a ticket counts as the newest', async () => {
+  test('an action answered after a newer poll still lands; a ticketed older answer is dropped', async () => {
     const seen = { current: null as ReturnType<typeof mod.useTidal> | null }
     fetchMock.mockResolvedValueOnce(answer(paused(true)))
     await mount(seen)
-    const ticket = mod.tidalTicket()   // an action goes out ...
-    fetchMock.mockResolvedValueOnce(answer(paused(false)))
-    await poll()   // ... a poll sent after it is answered first ...
-    await act(async () => seen.current!.apply(paused(true), ticket))   // ... then the action's answer arrives
-    expect(seen.current?.data?.timer.idle).toBe(false)
-    const next = paused(true)
-    await act(async () => seen.current!.apply(next))
-    expect(seen.current?.data).toBe(next)
+    // An action goes out, a poll sent after it is answered first with the state from before the action ...
+    fetchMock.mockResolvedValueOnce(answer(paused(true)))
+    await poll()
+    // ... then the action's reply arrives (no ticket: it counts as the newest word on the timer).
+    const reply = paused(false)
+    await act(async () => seen.current!.apply(reply))
+    expect(seen.current?.data).toBe(reply)
+
+    // An answer ticketed when it was sent (the activity ping) is dropped if a newer one has landed.
+    const ticket = mod.tidalTicket()
+    fetchMock.mockResolvedValueOnce(answer(paused(true)))
+    await poll()
+    await act(async () => seen.current!.apply(paused(false), ticket))
+    expect(seen.current?.data?.timer.idle).toBe(true)
   })
 })
 
