@@ -447,7 +447,11 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
     const observer = new ResizeObserver(relayout)
     observer.observe(editor.view.dom)
     document.fonts?.ready.then(relayout).catch(() => {})
+    // Printing pages view moves everything just before the browser lays the page out, with no frame between.
+    const relayoutNow = () => flushSync(relayout)
+    editor.view.dom.addEventListener('pages-layout', relayoutNow)
     return () => {
+      editor.view.dom.removeEventListener('pages-layout', relayoutNow)
       editor.off('transaction', relayout)
       editor.off('focus', relayout)
       editor.off('blur', relayout)

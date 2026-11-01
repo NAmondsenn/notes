@@ -174,11 +174,13 @@ export interface ChainItem {
  * a chain placed entirely before the note would send every wrapped picture to the
  * end of the chain: gaps below a picture have to come after it.
  */
-export function buildChain({ grid, columnTop, sheets, omit, short, pictures = [] }: {
+export function buildChain({ grid, columnTop, sheets, spare = true, omit, short, pictures = [] }: {
   grid: SheetGrid
   /** The top of the text column. */
   columnTop: number
   sheets: number
+  /** One past the last sheet, so a new line can't run off the end before the next measure. Not on paper, where it would be a blank page. */
+  spare?: boolean
   /** Gaps to leave out, because a block too tall for a sheet runs through them. */
   omit?: ReadonlySet<number>
   /** Gaps that start late, because a block runs into them and ends there. */
@@ -186,8 +188,7 @@ export function buildChain({ grid, columnTop, sheets, omit, short, pictures = []
   pictures?: readonly Pick<PlacedPicture, 'pos' | 'top' | 'bottom'>[]
 }): ChainItem[] {
   const wanted = Number.isNaN(sheets) ? 1 : sheets
-  // One past the last sheet, so a new line can't run off the end before the next measure.
-  const count = Math.min(wanted + 1, MAX_SHEETS)
+  const count = Math.min(spare ? wanted + 1 : wanted - 1, MAX_SHEETS)
   const chain: ChainItem[] = []
   let after: number | null = null
   let y = columnTop

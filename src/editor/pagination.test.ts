@@ -78,6 +78,11 @@ describe('buildChain', () => {
     }
   })
 
+  test('on paper there are gaps only between sheets, so nothing adds a blank page', () => {
+    expect(buildChain({ grid, columnTop: 200, sheets: 3, spare: false }).map((item) => item.sheet)).toEqual([0, 1])
+    expect(buildChain({ grid, columnTop: 200, sheets: 1, spare: false })).toEqual([])
+  })
+
   test('a chain never grows past a hard limit', () => {
     expect(buildChain({ grid, columnTop: 200, sheets: 1_000_000 }).length).toBeLessThanOrEqual(MAX_SHEETS)
     expect(buildChain({ grid, columnTop: 200, sheets: Number.POSITIVE_INFINITY }).length).toBeLessThanOrEqual(MAX_SHEETS)
@@ -572,6 +577,43 @@ describe('Pagination', () => {
     editor.view.dom.dispatchEvent(new CompositionEvent('compositionend'))
     runFrames()
     expect(paginationStorage(editor).pages).toBe(3)
+  })
+
+  test('printing puts the chain on the paper grid, and puts it back', () => {
+    const onChange = vi.fn()
+    wrapHeight = () => 2000
+    editor.commands.setPagesView(true)
+    runFrames()
+    const screen = chain.innerHTML
+    paginationStorage(editor).onChange = onChange
+    const layout = vi.fn()
+    editor.view.dom.addEventListener('pages-layout', layout)
+
+    window.dispatchEvent(new Event('beforeprint'))
+    expect(document.documentElement.classList.contains('pages-printing')).toBe(true)
+    expect(document.getElementById('pages-print')?.textContent).toContain('margin: 0')
+    expect(parseFloat(page.style.getPropertyValue('--pages-head'))).toBe(208 - 96)
+    expect(chain.querySelectorAll('.page-gap')).toHaveLength(1)
+    expect(parseFloat((chain.querySelector('.page-gap') as HTMLElement).style.height)).toBeCloseTo(192, 1)
+    expect(layout).toHaveBeenCalledTimes(1)
+    // Nothing re-measures underneath the print, and the readout doesn't move.
+    for (const observer of observers) observer()
+    runFrames()
+    expect(onChange).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new Event('afterprint'))
+    expect(document.documentElement.classList.contains('pages-printing')).toBe(false)
+    expect(document.getElementById('pages-print')).toBeNull()
+    expect(chain.innerHTML).toBe(screen)
+    expect(layout).toHaveBeenCalledTimes(2)
+  })
+
+  test('printing with the view off leaves everything alone', () => {
+    editor.commands.setPagesView(true)
+    editor.commands.setPagesView(false)
+    window.dispatchEvent(new Event('beforeprint'))
+    expect(document.documentElement.classList.contains('pages-printing')).toBe(false)
+    expect(document.getElementById('pages-print')).toBeNull()
   })
 
   test('a resize re-measures', () => {

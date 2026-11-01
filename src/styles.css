@@ -3066,14 +3066,48 @@ kbd {
     content: none;
   }
 
-  /* Pages view is for the screen. What it leaves on the note has to go on paper. */
-  .page-gaps,
-  .page-run,
-  .pages-row-gap {
+  /* Pages view on paper, set up at beforeprint: the same floats on a grid with no gap, so every
+     page break falls in a blank band. The paper has no margins of its own, and the sheet's are padding. */
+  .pages-printing .page.is-pages {
+    width: auto;
+    min-height: 0;
+    padding: 96px 0 0 96px;
+  }
+
+  .pages-printing .page.is-pages.has-ink {
+    padding-left: 84px;
+  }
+
+  .pages-printing .page.is-pages:not(.has-ink) .doc-wrap {
+    width: 602px;
+  }
+
+  /* The note starts as far down the sheet as it does on screen. */
+  .pages-printing .page.is-pages .print-title {
+    box-sizing: border-box;
+    height: var(--pages-head);
+    margin: 0;
+    overflow: hidden;
+  }
+
+  /* The bands decide where pages end. A rule asking the browser to move something would move all that
+     follows, and that goes for its default of keeping two lines of a paragraph together too. */
+  .pages-printing .doc * {
+    break-before: auto !important;
+    break-after: auto !important;
+    break-inside: auto !important;
+    orphans: 1;
+    widows: 1;
+  }
+
+  /* If a browser prints without saying so first, the screen's gaps and reach must not reach the paper. */
+  :root:not(.pages-printing) .page-gaps,
+  :root:not(.pages-printing) .page-run,
+  :root:not(.pages-printing) .pages-row-gap {
     display: none !important;
   }
 
-  .doc :is(h1, h2, h3) {
+  :root:not(.pages-printing) .doc :is(h1, h2, h3) {
     padding-bottom: 0 !important;
     margin-bottom: 0 !important;
   }
@@ -3375,88 +3409,88 @@ kbd {
     pointer-events: none;
     background: repeating-linear-gradient(to bottom, transparent 0, transparent 1123px, var(--canvas) 1123px, var(--canvas) 1147px);
   }
+}
 
-  .page-gaps {
-    pointer-events: none;
-  }
+.page-gaps {
+  pointer-events: none;
+}
 
-  /* A zero-width float holds each gap down: a margin on the gap itself would keep text out of the sheet too. */
-  .page-spacer {
-    float: left;
-    clear: left;
-    width: 0;
-  }
+/* A zero-width float holds each gap down: a margin on the gap itself would keep text out of the sheet too. */
+.page-spacer {
+  float: left;
+  clear: left;
+  width: 0;
+}
 
-  .page-gap {
-    float: left;
-    clear: left;
-    width: 100%;
-  }
+.page-gap {
+  float: left;
+  clear: left;
+  width: 100%;
+}
 
-  /* After a wrapped picture on the left, clearing would start the run below it, off the sheets. */
-  .page-run > .page-spacer:first-child {
-    clear: none;
-  }
+/* After a wrapped picture on the left, clearing would start the run below it, off the sheets. */
+.page-run > .page-spacer:first-child {
+  clear: none;
+}
 
-  /* A heading is a box the gaps can't split. It reaches one line further down than it looks, so it
-     moves on with the line after it, and the negative margin hands that space back. */
-  .is-pages .doc :is(h1, h2, h3):not(.pages-wrap-host) {
-    display: flow-root;
-    min-width: 100%;
-    padding-bottom: 34px;
-    margin-bottom: -34px;
-  }
+/* A heading is a box the gaps can't split. It reaches one line further down than it looks, so it
+   moves on with the line after it, and the negative margin hands that space back. */
+.is-pages .doc :is(h1, h2, h3):not(.pages-wrap-host) {
+  display: flow-root;
+  min-width: 100%;
+  padding-bottom: 34px;
+  margin-bottom: -34px;
+}
 
-  /* A block with ink stays whole. Without the minimum width it would squeeze in beside a gap. */
-  .is-pages .doc .pages-whole:is(p, h1, h2, h3, ul, ol, blockquote, pre) {
-    display: flow-root;
-    min-width: 100%;
-  }
+/* A block with ink stays whole. Without the minimum width it would squeeze in beside a gap. */
+.is-pages .doc .pages-whole:is(p, h1, h2, h3, ul, ol, blockquote, pre) {
+  display: flow-root;
+  min-width: 100%;
+}
 
-  /* A task item is laid out as a unit too, and would otherwise squeeze in beside a gap. */
-  .is-pages .doc ul[data-type='taskList'] > li {
-    min-width: 100%;
-  }
+/* A task item is laid out as a unit too, and would otherwise squeeze in beside a gap. */
+.is-pages .doc ul[data-type='taskList'] > li {
+  min-width: 100%;
+}
 
-  /* Code as an ordinary block, so that its lines step around the gaps. */
-  .is-pages .doc pre {
-    overflow: visible;
-    white-space: pre-wrap;
-  }
+/* Code as an ordinary block, so that its lines step around the gaps. */
+.is-pages .doc pre {
+  overflow: visible;
+  white-space: pre-wrap;
+}
 
-  /* Only here: a tall picture fits its sheet, with no change to the note. Ink on a picture is
-     placed against it, so a picture with ink keeps its size. */
-  .is-pages .doc img:not(.pages-whole, .wrap-float) {
-    max-height: 930px;
-    object-fit: contain;
-  }
+/* Only here: a tall picture fits its sheet, with no change to the note. Ink on a picture is
+   placed against it, so a picture with ink keeps its size. */
+.is-pages .doc img:not(.pages-whole, .wrap-float) {
+  max-height: 930px;
+  object-fit: contain;
+}
 
-  /* Likewise beside the text, with room for the space kept clear below the picture. */
-  .is-pages .doc :not(.pages-whole) > img.wrap-float {
-    max-height: 916px;
-    object-fit: contain;
-  }
+/* Likewise beside the text, with room for the space kept clear below the picture. */
+.is-pages .doc :not(.pages-whole) > img.wrap-float {
+  max-height: 916px;
+  object-fit: contain;
+}
 
-  .pages-row-gap {
-    pointer-events: none;
-  }
+.pages-row-gap {
+  pointer-events: none;
+}
 
-  .doc .pages-row-gap td {
-    padding: 0;
-    border: 0;
-    background: none;
-  }
+.doc .pages-row-gap td {
+  padding: 0;
+  border: 0;
+  background: none;
+}
 
-  /* For a moment, to read the height of the note with no gaps in it. */
-  .doc-wrap[data-measuring] :is(.page-gaps, .page-run, .pages-row-gap) {
-    display: none !important;
-  }
+/* For a moment, to read the height of the note with no gaps in it. */
+.doc-wrap[data-measuring] :is(.page-gaps, .page-run, .pages-row-gap) {
+  display: none !important;
+}
 
-  /* A float, which can't sit above the gaps, would land at the end of the chain. */
-  .is-pages .doc p.is-editor-empty:first-child::before {
-    float: none;
-    display: block;
-  }
+/* A float, which can't sit above the gaps, would land at the end of the chain. */
+.is-pages .doc p.is-editor-empty:first-child::before {
+  float: none;
+  display: block;
 }
 
 /* A phone has room for the readout or the save state beside the buttons, and the word count has gone already. */

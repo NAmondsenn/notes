@@ -176,6 +176,10 @@ Pictures (including pages of PDFs) are stored once each, apart from the text of 
 
 Some things do not carry into Word files: equations are written out as their formula, handwriting and free pictures are placed after the paragraph they belong to, and font sizes are rounded to the nearest half point.
 
+## Printing
+
+Print or save as PDF gives the same sheets as pages view: the same line on top of each page and the same page count. This is tested in Chromium, which covers Chrome and Edge. Safari and Firefox are checked by hand and carry no promise. A picture with ink on it that is taller than a sheet can't be split, so it can add a page in print. With pages view off, printing is as it always was.
+
 ## Project layout
 
 | Path | Contents |

@@ -16,6 +16,7 @@ import {
   type RowGap,
   type WrappedPicture,
 } from './pagination'
+import { enterPrint, leavePrint, paperGrid } from './paginationPrint'
 import { heightWithoutGaps, headingHeight, layoutTop, readTallBlocks, splitsByRows, tableRows, tooTall } from './paginationLayout'
 
 declare module '@tiptap/core' {
@@ -63,6 +64,8 @@ interface GapState {
 }
 
 const gapsKey = new PluginKey<GapState>('pageGaps')
+
+const screenGrid = sheetGrid()
 
 const isOn = (state: EditorState) => gapsKey.getState(state)?.on ?? false
 
@@ -156,7 +159,7 @@ const describe = (found: Decoration[]) => found.map((d) => `${d.from}:${(d.spec 
  * All of its layout reads are layout px, so it works the same on a scaled page.
  */
 class PageFlow {
-  private readonly grid = sheetGrid()
+  private grid = screenGrid
   private page: HTMLElement | null = null
   private wrap: HTMLElement | null = null
   private chain: HTMLElement | null = null
@@ -168,6 +171,7 @@ class PageFlow {
   private sheets = 0
   private unsettled = 0
   private placed = ''
+  private printing = false
 
   constructor(
     private readonly view: EditorView,
@@ -201,6 +205,8 @@ class PageFlow {
     dom.addEventListener('compositionend', this.schedule)
     // A breakpoint can change a margin above the column, which changes no size an observer sees.
     window.addEventListener('resize', this.schedule)
+    window.addEventListener('beforeprint', this.beforePrint)
+    window.addEventListener('afterprint', this.afterPrint)
     this.observer = new ResizeObserver(this.schedule)
     this.observer.observe(dom)
     this.observer.observe(this.wrap)
@@ -212,6 +218,7 @@ class PageFlow {
   }
 
   private stop() {
+    this.afterPrint()
     this.teardown()
     this.chain?.replaceChildren()
     this.view.dom.querySelectorAll<HTMLElement>('img.wrap-float').forEach((el) => el.style.removeProperty('--wrap-y'))
@@ -232,6 +239,8 @@ class PageFlow {
     this.canvas?.removeEventListener('scroll', this.onScroll)
     this.view.dom.removeEventListener('compositionend', this.schedule)
     window.removeEventListener('resize', this.schedule)
+    window.removeEventListener('beforeprint', this.beforePrint)
+    window.removeEventListener('afterprint', this.afterPrint)
   }
 
   destroy() {
@@ -239,8 +248,28 @@ class PageFlow {
     this.page = null
   }
 
+  /** Print is laid out once, straight after this, so everything has to be in place by the time it returns. */
+  private readonly beforePrint = () => {
+    const { page, wrap, grid } = this
+    if (!page || !wrap || this.printing) return
+    this.printing = true
+    enterPrint(page, layoutTop(wrap, page) - grid.marginTop)
+    this.grid = paperGrid
+    this.run()
+    this.view.dom.dispatchEvent(new Event('pages-layout'))
+  }
+
+  private readonly afterPrint = () => {
+    if (!this.printing) return
+    leavePrint(this.page!)
+    this.printing = false
+    this.grid = screenGrid
+    this.run()
+    this.view.dom.dispatchEvent(new Event('pages-layout'))
+  }
+
   private readonly schedule = () => {
-    if (this.frame || !this.page) return
+    if (this.frame || !this.page || this.printing) return
     this.frame = requestAnimationFrame(() => {
       this.frame = 0
       if (this.page) this.run()
@@ -267,6 +296,7 @@ class PageFlow {
     }
     this.unsettled = settled ? 0 : this.unsettled + 1
     if (this.unsettled > MAX_UNSETTLED) return this.giveUp()
+    if (this.printing) return
     if (!settled) this.schedule()
     this.publish(this.sheets, this.visibleSheet() + 1)
   }
@@ -290,7 +320,7 @@ class PageFlow {
     const pictures = placePictures(wrapped.map(({ picture }) => picture), wrap!.offsetWidth, grid)
     return {
       sheets,
-      chain: buildChain({ grid, columnTop, sheets, omit, short, pictures }),
+      chain: buildChain({ grid, columnTop, sheets, spare: !this.printing, omit, short, pictures }),
       tables: tall.flatMap(({ el }, index) => (splitsByRows(el) ? [{ table: el, gaps: splits[index] }] : [])),
       floats: wrapped.map(({ el }, index) => ({ el, margin: pictures[index].margin })),
     }
