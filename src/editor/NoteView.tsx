@@ -472,25 +472,34 @@ function NoteEditor({
     if (!editor) return
     // The total otherwise waits for the save, 500 ms after typing, which would show "11 of 7 words" for a moment.
     let counted: PMNode | null = null
+    // Moving into the title or another box, such as Find, hides the highlight, so it isn't counted until the note has focus again.
+    let elsewhere = false
     const read = () => {
       const { doc, selection } = editor.state
-      const count = selectedWords(doc, selection)
+      const count = elsewhere ? null : selectedWords(doc, selection)
       setPicked(count)
       if (count != null && doc !== counted) {
         counted = doc
         setWords(countWords(plainText(doc)))
       }
     }
-    // Moving into the title or another box hides the highlight, so stop counting it.
     const onBlur = ({ event }: { event: FocusEvent }) => {
-      if ((event.relatedTarget as HTMLElement | null)?.matches('input, textarea, [contenteditable="true"]')) setPicked(null)
+      if (!(event.relatedTarget as HTMLElement | null)?.matches('input, textarea, [contenteditable="true"]')) return
+      elsewhere = true
+      read()
+    }
+    const onFocus = () => {
+      elsewhere = false
+      read()
     }
     read()
     editor.on('transaction', read)
     editor.on('blur', onBlur)
+    editor.on('focus', onFocus)
     return () => {
       editor.off('transaction', read)
       editor.off('blur', onBlur)
+      editor.off('focus', onFocus)
     }
   }, [editor])
 
