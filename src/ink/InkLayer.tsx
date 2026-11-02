@@ -969,7 +969,9 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
       gesture.current = null
       cancelAnimationFrame(frame.current)
       liveRef.current?.setAttribute('d', '')
-      const cancelled = event.type === 'pointercancel'
+      // Draw ended under the pen and pages view is back, with gaps that mustn't get into the note.
+      const gaps = editor.view.dom.closest('.is-pages') != null && !(g.kind === 'resize' && g.inline)
+      const cancelled = event.type === 'pointercancel' || gaps
 
       if (g.kind === 'stroke') {
         window.clearTimeout(g.hold)
