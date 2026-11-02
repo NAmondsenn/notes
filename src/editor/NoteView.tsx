@@ -8,7 +8,9 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { EditorContent, useEditor, type Editor, type JSONContent } from '@tiptap/react'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import {
@@ -47,6 +49,7 @@ import { FindBar } from './FindBar'
 import { isMath, mathStorage } from './math'
 import { MathEditor, type MathTarget } from './MathEditor'
 import { imageFileToDataUrl, imageFiles } from './images'
+import { gapFree } from './paginationLayout'
 import { paginationStorage } from './paginationPlugin'
 import { takePagesNotice } from './pagesRecovery'
 import { Toolbar } from './Toolbar'
@@ -362,6 +365,10 @@ function NoteEditor({
   // shrunk to fit small screens, so that everything stays lined up with the text.
   const hasInk = ink.has || (editor != null && overlayOf(editor.state).length > 0)
   const fixed = hasInk || drawing || pagesOn
+  // Handwriting and free pictures are stored against where the text sits with no gaps in it,
+  // so a note with any is only a preview while the view is on.
+  const preview = pagesOn && hasInk && !trashed
+  const readOnly = trashed || preview
   const fit = useFitScale(canvasEl, fixed)
   // On a small screen the page can be switched between fitting the width and full size.
   const [fullSize, setFullSize] = useState(false)
@@ -412,6 +419,16 @@ function NoteEditor({
     return () => cancelAnimationFrame(frame)
   })
 
+  // Printing moves everything just before the browser lays the page out, with no frame between,
+  // so the ink layer has to catch up there and then. It follows every transaction.
+  useEffect(() => {
+    if (!editor) return
+    const dom = editor.view.dom
+    const layoutNow = () => flushSync(() => editor.view.dispatch(editor.state.tr.setMeta('addToHistory', false)))
+    dom.addEventListener('pages-layout', layoutNow)
+    return () => dom.removeEventListener('pages-layout', layoutNow)
+  }, [editor])
+
   useEffect(() => {
     if (takePagesNotice()) notifyRef.current('Pages view is off: it stopped a note from opening last time.')
   }, [notifyRef])
@@ -421,17 +438,27 @@ function NoteEditor({
     setPagesWanted(!pagesOn)
   }
 
-  const onMoveRefused = useCallback(() => notifyRef.current('Turn off Pages view to move this picture.'), [notifyRef])
-
   const onInkState = useCallback((next: InkState) => {
     setInk((previous) => (previous.has === next.has && previous.bottom === next.bottom ? previous : next))
   }, [])
 
-  const onPen = useCallback((y: number) => {
-    penY.current = y
+  const onPen = useCallback(() => {
     setDrawing(true)
     setDraw((current) => (current.finger ? { ...current, finger: false } : current))
   }, [setDraw])
+
+  // The view has to be gone before the ink layer places the first point, and this runs ahead of it.
+  const penDown = (event: ReactPointerEvent) => {
+    if (event.pointerType !== 'pen' || !pagesOn || trashed) return
+    penY.current = event.clientY
+    flushSync(() => {
+      setDrawing(true)
+      setDraw((current) => {
+        const settings = { ...DEFAULT_DRAW, ...current }
+        return { ...settings, finger: false, tool: settings.tool === 'select' ? 'pen' : settings.tool }
+      })
+    })
+  }
 
   const startDrawing = () => {
     // Take the caret out of the text straight away, so keys pressed while drawing
@@ -443,9 +470,9 @@ function NoteEditor({
   const summaryRun = useSummaryRun(note.id, editor, flush, lib)
   const [words, setWords] = useState(() => countWords(editor ? plainText(editor.state.doc) : note.text))
 
-  useEffect(() => {
-    editor?.setEditable(!trashed, false)
-  }, [editor, trashed])
+  useLayoutEffect(() => {
+    editor?.setEditable(!readOnly, false)
+  }, [editor, readOnly])
 
   // Pictures that had not reached this device when the note was opened are put in as they arrive.
   useEffect(() => {
@@ -588,8 +615,8 @@ function NoteEditor({
     void flush()
     notify('Preparing your Word document…')
     try {
-      // Handwriting and free pictures have to be read off the page as it is laid out now.
-      const extras = editor ? overlayPictures(editor) : []
+      // Handwriting and free pictures have to be read off the page as it is laid out now, without the gaps.
+      const extras = editor ? gapFree(editor.view.dom, () => overlayPictures(editor)) : []
       const { exportDocx } = await import('../io/docx')
       const title = note.title.trim() || 'Untitled'
       const blob = await exportDocx(title, currentDoc(), extras, note.titleAlign)
@@ -815,6 +842,13 @@ function NoteEditor({
             onChange={(patch) => setDraw((current) => ({ ...DEFAULT_DRAW, ...current, ...patch }))}
             onDone={() => setDrawing(false)}
           />
+        ) : preview ? (
+          <div className="banner">
+            <span>This note has drawings, so Pages view is a preview. Turn it off to edit.</span>
+            <button type="button" className="btn is-quiet" onClick={startDrawing}>
+              Draw
+            </button>
+          </div>
         ) : (
           <Toolbar
             editor={editor}
@@ -842,7 +876,7 @@ function NoteEditor({
               editor={editor}
               replacing={finding.replace}
               focusToken={finding.token}
-              readOnly={trashed}
+              readOnly={readOnly}
               onClose={() => setFinding(null)}
               notify={notify}
             />
@@ -855,6 +889,7 @@ function NoteEditor({
           <article
             ref={setPageEl}
             data-paper={note.paper}
+            onPointerDownCapture={penDown}
             className={cx(
               'page',
               fixed && 'is-fixed',
@@ -925,10 +960,8 @@ function NoteEditor({
                   page={pageEl}
                   drawing={drawing && !trashed}
                   settings={{ ...DEFAULT_DRAW, ...draw }}
-                  readOnly={trashed}
+                  readOnly={readOnly}
                   onPen={onPen}
-                  pages={pagesOn}
-                  onMoveRefused={onMoveRefused}
                   onState={onInkState}
                   onEditPicture={setEditing}
                 />

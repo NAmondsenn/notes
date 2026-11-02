@@ -1,5 +1,4 @@
 import type { Editor } from '@tiptap/core'
-import { gapFree } from '../editor/paginationLayout'
 import { overlayOf } from './extension'
 import { measure } from './layout'
 import { outlineOf, strokePad, type Overlay, type Stroke } from './model'
@@ -58,8 +57,7 @@ function render(cluster: Cluster): string | null {
 export function overlayPictures(editor: Editor): ExtraPicture[] {
   const overlay = overlayOf(editor.state)
   if (!overlay.length) return []
-  // The gaps of pages view are no part of the note, and they would move handwriting against its text.
-  const layout = gapFree(editor.view.dom, () => measure(editor, true))
+  const layout = measure(editor, true)
   const topOf = (object: Overlay) => (object.pin ? 0 : (layout.tops.get(object.a) ?? 0)) + object.y
   const blockAt = (y: number) => {
     let index = -1

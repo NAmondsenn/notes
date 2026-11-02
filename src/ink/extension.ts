@@ -48,11 +48,7 @@ export function setOverlay(tr: Transaction, overlay: Overlay[]): Transaction {
 
 /** What the ink layer and the editor plugins share. */
 export interface AnchorTops {
-  /**
-   * Where each anchor block sits, kept up to date by the ink layer after every layout, as it would
-   * be with no sheets. It has to be from before an edit: this is read while the edit is being
-   * applied, and if the browser made it the block is already gone from the page.
-   */
+  /** Where each anchor block currently sits, kept up to date by the ink layer after every layout. */
   tops: Map<string, number>
   /** A wrapped picture being dragged: where it would be if let go now. */
   preview: { id: string; a: string; x: number; y: number } | null
@@ -92,8 +88,7 @@ function floatStyle(picture: Picture, host: Span): string {
   const sides = onLeft ? `${outer}px ${WRAP_GAP}px ${inner}px` : `${inner}px ${WRAP_GAP}px ${outer}px`
   return (
     `float:${onLeft ? 'left' : 'right'};width:${picture.w}px;height:${picture.h}px;` +
-    // Pages view moves the picture by setting --wrap-y, when its sheet is not its paragraph's.
-    `margin:var(--wrap-y, ${top}px) ${sides};shape-outside:inset(var(--wrap-y, ${top}px) 0 0 0)`
+    `margin:${top}px ${sides};shape-outside:inset(${top}px 0 0 0)`
   )
 }
 

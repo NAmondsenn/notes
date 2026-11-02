@@ -3447,6 +3447,23 @@ kbd {
   margin-bottom: -34px;
 }
 
+/* These lay out on their own, and with no text to step down they would shrink to nothing beside a gap. */
+.is-pages .doc .math-block,
+.is-pages .doc hr {
+  min-width: 100%;
+}
+
+/* A wrapped picture whose paragraph is on the sheet before. Inline it has the place it has with no sheets. */
+.doc-wrap:not([data-measuring]) .doc img.wrap-float[style*='--wrap-y'] {
+  margin-top: var(--wrap-y) !important;
+  shape-outside: inset(var(--wrap-y) 0 0 0) !important;
+}
+
+/* Lifting a picture stores where it is on the page, and the gaps are no part of that. */
+.is-pages .pic-bar button[title^='Lift'] {
+  display: none;
+}
+
 /* A block with ink stays whole. Without the minimum width it would squeeze in beside a gap. */
 .is-pages .doc .pages-whole:is(p, h1, h2, h3, ul, ol, blockquote, pre) {
   display: flow-root;
@@ -3493,7 +3510,6 @@ kbd {
 }
 
 .doc-wrap[data-measuring] .doc img {
-  --wrap-y: initial !important;
   max-height: none !important;
 }
 

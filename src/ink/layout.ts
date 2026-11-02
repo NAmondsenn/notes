@@ -1,6 +1,4 @@
 import type { Editor } from '@tiptap/core'
-import { withoutCuts, type Cut } from '../editor/pagination'
-import { readCuts } from '../editor/paginationLayout'
 import type { Node as PMNode } from '@tiptap/pm/model'
 
 export interface Block {
@@ -49,8 +47,6 @@ export interface Layout {
   blocks: Block[]
   /** Top of every block that has an id, including ones nested in lists and quotes. */
   tops: Map<string, number>
-  /** What pages view has moved, which positions saved to the note must not include. */
-  cuts?: readonly Cut[]
 }
 
 /** Measure the page as it is laid out now. `full` also measures every block. */
@@ -84,20 +80,4 @@ export function measure(editor: Editor, full: boolean): Layout {
     })
   }
   return { scale, width: dom.offsetWidth, blocks, tops }
-}
-
-/**
- * The page as `measure` reads it, with what pages view has moved taken back out by sums. Anything
- * that goes into the note comes from here: a gap is no part of the note, and a paragraph pushed down
- * by one keeps the top of its box on the sheet before.
- */
-export function plainLayout(editor: Editor, measured: Layout = measure(editor, true)): Layout {
-  const cuts = readCuts(editor.view.dom as HTMLElement)
-  if (!cuts.length) return measured
-  return {
-    ...measured,
-    cuts,
-    blocks: measured.blocks.map((block) => ({ ...block, top: withoutCuts(block.top, cuts) })),
-    tops: new Map(Array.from(measured.tops, ([id, top]) => [id, withoutCuts(top, cuts)])),
-  }
 }
