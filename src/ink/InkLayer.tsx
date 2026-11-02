@@ -1236,7 +1236,7 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (isTyping(event.target)) return
+      if (readOnlyRef.current || isTyping(event.target)) return
       const mod = event.metaKey || event.ctrlKey
       if (mod && event.key.toLowerCase() === 'z' && (drawingRef.current || selectedRef.current.size)) {
         event.preventDefault()

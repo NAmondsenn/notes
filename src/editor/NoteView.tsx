@@ -450,6 +450,7 @@ function NoteEditor({
   // The view has to be gone before the ink layer places the first point, and this runs ahead of it.
   const penDown = (event: ReactPointerEvent) => {
     if (event.pointerType !== 'pen' || !pagesOn || trashed) return
+    if ((event.target as Element).closest?.('[data-ink-ui]')) return
     penY.current = event.clientY
     flushSync(() => {
       setDrawing(true)
@@ -470,9 +471,10 @@ function NoteEditor({
   const summaryRun = useSummaryRun(note.id, editor, flush, lib)
   const [words, setWords] = useState(() => countWords(editor ? plainText(editor.state.doc) : note.text))
 
+  // On every commit, as a deps array here once missed Ctrl+Z bringing ink back, leaving the preview editable.
   useLayoutEffect(() => {
-    editor?.setEditable(!readOnly, false)
-  }, [editor, readOnly])
+    if (editor && editor.isEditable === readOnly) editor.setEditable(!readOnly, false)
+  })
 
   // Pictures that had not reached this device when the note was opened are put in as they arrive.
   useEffect(() => {
