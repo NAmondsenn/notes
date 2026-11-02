@@ -1,4 +1,4 @@
-import type { Row, TallBlock } from './pagination'
+import type { Cut, Row, TallBlock } from './pagination'
 
 /**
  * Reading the page for pages view. Everything here is in layout px, from offsets rather
@@ -28,23 +28,24 @@ export function layoutTop(el: HTMLElement, ancestor: HTMLElement): number {
 /**
  * Run something with the gaps taken out, for a moment inside a frame, so nothing is painted
  * without them. Whatever it reads is as it would be with the view off, the gaps being what
- * can inflate a block's height or move a block.
+ * can inflate a block's height or move a block. This reflows the note, so it is for reads
+ * that are worth that, and never for the edit path: `readCuts` is the way to work out a position.
  */
 export function withoutGaps<T>(wrap: HTMLElement, read: () => T): T {
   if (wrap.hasAttribute('data-measuring')) return read()
+  // The note gets shorter for a moment, and the browser would scroll to fit.
+  const canvas = wrap.closest('.canvas')
+  const scrollTop = canvas?.scrollTop ?? 0
   wrap.setAttribute('data-measuring', '')
   try {
     return read()
   } finally {
     wrap.removeAttribute('data-measuring')
+    if (canvas) canvas.scrollTop = scrollTop
   }
 }
 
-/**
- * Read the page as it would be with no sheets. Anything that goes into the note has to come
- * from here: a gap is no part of the note, and a paragraph pushed down by one keeps
- * the top of its box on the sheet before.
- */
+/** Read the page as it would be with no sheets, by taking the gaps out for a moment. */
 export function gapFree<T>(dom: Element, read: () => T): T {
   const wrap = dom.closest<HTMLElement>('.doc-wrap')
   return wrap ? withoutGaps(wrap, read) : read()
@@ -119,4 +120,102 @@ export function readTallBlocks(dom: HTMLElement, page: HTMLElement, contentHeigh
     found.push({ el, block: { pos: position(el), top: flowTop(el, page), height: blockHeight(el), bottom: layoutTop(el, page) + el.offsetHeight, rows } })
   }
   return found
+}
+
+/** What can hold other blocks. Anything else, a paragraph, a heading, a picture, is one thing. */
+const HOLDS_BLOCKS = 'ul, ol, li, blockquote, div'
+
+/** The first of a run of blocks, in page order, that reaches below `y`. They are in order, so this needn't read them all. */
+function firstReaching(blocks: readonly Element[], y: number): number {
+  let low = 0
+  let high = blocks.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (blocks[middle].getBoundingClientRect().bottom > y) high = middle
+    else low = middle + 1
+  }
+  return low < blocks.length ? low : -1
+}
+
+const margin = (el: Element, side: 'marginTop' | 'marginBottom') => Math.max(0, parseFloat(getComputedStyle(el)[side]) || 0)
+
+/**
+ * The text in a block, as the boxes it takes up in its lines, each with its share of the line
+ * height, which the browser's rectangles leave out. Floats and gap widgets beside the text aren't text.
+ */
+function lineBoxes(el: Element): { top: number; bottom: number }[] {
+  const range = document.createRange()
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  const lines: { top: number; bottom: number }[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const height = parseFloat(getComputedStyle(node.parentElement!).lineHeight)
+    range.selectNodeContents(node)
+    for (const { top, bottom } of Array.from(range.getClientRects())) {
+      const leading = height ? (height - (bottom - top)) / 2 : 0
+      lines.push({ top: top - leading, bottom: bottom + leading })
+    }
+  }
+  return lines.sort((a, b) => a.top - b.top)
+}
+
+/** What a gap has moved: the space it opened up between two neighbours, less what was there before. */
+function cutAt(top: readonly Element[], dom: HTMLElement, gapTop: number, gapBottom: number): { at: number; by: number } | null {
+  let container: Element = dom
+  let blocks = top
+  for (let depth = 0; depth < MAX_DEPTH; depth++) {
+    const index = firstReaching(blocks, gapTop)
+    if (index < 0) return null
+    const block = blocks[index]
+    const box = block.getBoundingClientRect()
+    if (box.top >= gapBottom - 1) {
+      // Between two blocks: a whole block was pushed past the gap, and the foot of the sheet left empty.
+      const before = blocks[index - 1] as HTMLElement | undefined
+      const above = before ? before.getBoundingClientRect().bottom - (isHeading(before) ? parseFloat(getComputedStyle(before).paddingBottom) || 0 : 0) : container.getBoundingClientRect().top
+      const space = Math.max(margin(block, 'marginTop'), before ? margin(before, 'marginBottom') : 0)
+      return { at: box.top, by: box.top - above - space }
+    }
+    if (!block.matches(HOLDS_BLOCKS)) {
+      // Inside a paragraph: the line that would have come next was moved past the gap.
+      const lines = lineBoxes(block)
+      const next = lines.find((line) => line.top >= gapBottom - 1)
+      if (!next) return null
+      const above = lines.filter((line) => line.bottom <= gapTop + 1).map((line) => line.bottom)
+      const start = box.top + (parseFloat(getComputedStyle(block).paddingTop) || 0)
+      return { at: next.top, by: next.top - (above.length ? Math.max(...above) : start) }
+    }
+    container = block
+    // The tick box of a task item stands beside its text, not above it.
+    blocks = Array.from(block.children).filter((child) => child.tagName !== 'LABEL')
+  }
+  return null
+}
+
+/**
+ * Everything on the page that a block's measured top has to be corrected for, to say where it
+ * would be with no sheets. Only reads what is laid out already, so it can't reflow or scroll.
+ * Wrapping doesn't come into it: a gap is a full-width band, so lines either side stay the same.
+ */
+export function readCuts(dom: HTMLElement): Cut[] {
+  const wrap = dom.closest('.doc-wrap')
+  if (!wrap || !dom.closest('.is-pages')) return []
+  const origin = dom.getBoundingClientRect()
+  const scale = origin.width / dom.offsetWidth || 1
+  const cuts: Cut[] = []
+  const add = (at: number, by: number) => cuts.push({ at: (at - origin.top) / scale, by: by / scale })
+  const top = Array.from(dom.children)
+  for (const gap of Array.from(wrap.querySelectorAll('.page-gap'))) {
+    const box = gap.getBoundingClientRect()
+    const cut = cutAt(top, dom, box.top, box.bottom)
+    if (cut) add(cut.at, cut.by)
+  }
+  for (const gap of Array.from(dom.querySelectorAll('.pages-row-gap'))) {
+    const box = gap.getBoundingClientRect()
+    add(box.bottom, box.height)
+  }
+  // A picture capped at the height of a sheet pulls up what follows it.
+  for (const img of Array.from(dom.querySelectorAll<HTMLImageElement>('img:not(.wrap-float, .pages-whole)'))) {
+    const full = img.naturalWidth ? (img.naturalHeight * img.offsetWidth) / img.naturalWidth : 0
+    if (full > img.offsetHeight + 1) add(img.getBoundingClientRect().bottom, (img.offsetHeight - full) * scale)
+  }
+  return cuts.sort((a, b) => a.at - b.at)
 }

@@ -25,9 +25,9 @@ import {
   WrapText,
 } from 'lucide-react'
 import { cx, useLatest } from '../lib/util'
-import { gapFree } from '../editor/paginationLayout'
+import { withoutCuts } from '../editor/pagination'
 import { anchorTops, newId, overlayOf, placeWrapped, setOverlay } from './extension'
-import { eachHost, measure, measureHosts, type Block, type Layout } from './layout'
+import { eachHost, measure, measureHosts, plainLayout, type Block, type Layout } from './layout'
 import { recognise, straighten, type Shape } from './shapes'
 import {
   buildStroke,
@@ -215,7 +215,9 @@ function anchorer(layout: Layout, editor: Editor) {
   const given = new Map<number, string>()
   let hosts: Block[] | null = null
   return (tr: Transaction, y: number, textOnly = false): { id: string; top: number } | null => {
-    const blocks = textOnly ? (hosts ??= measureHosts(editor)) : layout.blocks
+    const blocks = textOnly
+      ? (hosts ??= measureHosts(editor).map((host) => ({ ...host, top: withoutCuts(host.top, layout.cuts ?? []) })))
+      : layout.blocks
     if (!blocks.length) return null
     let index = 0
     for (let i = 0; i < blocks.length; i++) {
@@ -366,7 +368,7 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, pag
     // The editor could not place wrapped pictures before the page was on screen.
     placeWrapped(editor.view, anchorTops(editor))
     const next = measure(editor, current.length > 0 || drawingRef.current)
-    anchorTops(editor).tops = next.tops
+    anchorTops(editor).tops = next.tops.size ? plainLayout(editor, next).tops : next.tops
     setLayout((previous) => (sameLayout(previous, next) ? previous : next))
 
     // Wrapped pictures are laid out by the browser along with the text, so ask where they ended up.
@@ -424,24 +426,21 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, pag
         const hosts = hostIds(editor)
         if (!latest.some((o) => o.pin || isAdrift(o, hosts))) return
         const tr = editor.state.tr
-        // These go into the note, so they are read with no gaps in the page.
-        const fixed = gapFree(editor.view.dom, () => {
-          const fresh = measure(editor, true)
-          const anchor = anchorer(fresh, editor)
-          return latest.map((o) => {
-            const wrapped = o.t === 'i' && o.l === 'w'
-            if (!o.pin) {
-              if (!isAdrift(o, hosts)) return o
-              const top = (fresh.tops.get(o.a) ?? 0) + o.y
-              const at = anchor(tr, top, true)
-              return at ? ({ ...o, a: at.id, y: round1(Math.max(0, top - at.top)) } as Overlay) : o
-            }
-            const { pin: _pin, ...rest } = o
-            // While pinned, `y` is measured from the top of the page.
-            const at = wrapped ? anchor(tr, o.y, true) : null
-            if (at) return { ...rest, a: at.id, y: round1(Math.max(0, o.y - at.top)) } as Overlay
-            return { ...rest, y: round1(o.y - (fresh.tops.get(o.a) ?? 0)) } as Overlay
-          })
+        const fresh = plainLayout(editor)
+        const anchor = anchorer(fresh, editor)
+        const fixed = latest.map((o) => {
+          const wrapped = o.t === 'i' && o.l === 'w'
+          if (!o.pin) {
+            if (!isAdrift(o, hosts)) return o
+            const top = (fresh.tops.get(o.a) ?? 0) + o.y
+            const at = anchor(tr, top, true)
+            return at ? ({ ...o, a: at.id, y: round1(Math.max(0, top - at.top)) } as Overlay) : o
+          }
+          const { pin: _pin, ...rest } = o
+          // While pinned, `y` is measured from the top of the page.
+          const at = wrapped ? anchor(tr, o.y, true) : null
+          if (at) return { ...rest, a: at.id, y: round1(Math.max(0, o.y - at.top)) } as Overlay
+          return { ...rest, y: round1(o.y - (fresh.tops.get(o.a) ?? 0)) } as Overlay
         })
         if (fixed.every((o, i) => o === latest[i])) return
         editor.view.dispatch(setOverlay(tr, fixed).setMeta('addToHistory', false))
@@ -502,8 +501,7 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, pag
   const commit = useCallback(
     (build: (tr: Transaction, current: Overlay[], fresh: Layout) => Overlay[] | null) => {
       const tr = editor.state.tr
-      // Whatever this builds goes into the note, so it is read with no gaps in the page.
-      const next = gapFree(editor.view.dom, () => build(tr, overlayOf(editor.state), measure(editor, true)))
+      const next = build(tr, overlayOf(editor.state), plainLayout(editor))
       if (!next) return
       editor.view.dispatch(closeHistory(setOverlay(tr, next)))
     },
@@ -1137,9 +1135,9 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, pag
 
   const startResize = (corner: Corner, isInline: boolean, start: Box) => (event: ReactPointerEvent) => {
     if (gesture.current) return
-    if (pages && !isInline) return onMoveRefused()
     event.preventDefault()
     event.stopPropagation()
+    if (pages && !isInline) return onMoveRefused()
     capture(event.pointerId)
     const [x, y] = pointOf(event)
     gesture.current = { kind: 'resize', pointer: event.pointerId, corner, x, y, start, inline: isInline, box: start }
@@ -1245,7 +1243,7 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, pag
   /** Put a free picture back into the text, after the block it is nearest to. */
   const settlePicture = (picture: Picture) => {
     const state = editor.state
-    const fresh = gapFree(editor.view.dom, () => measure(editor, true))
+    const fresh = plainLayout(editor)
     const top = (picture.pin ? 0 : (fresh.tops.get(picture.a) ?? 0)) + picture.y
     let at = 0
     for (const block of fresh.blocks) {

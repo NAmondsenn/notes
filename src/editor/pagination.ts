@@ -342,3 +342,18 @@ export function keepHeight(heading: number, next: number, grid: SheetGrid): numb
   const reach = next + KEEP_SPACE
   return heading + reach > grid.contentHeight ? null : reach
 }
+
+/** Somewhere the page has been pushed down, by a gap, or pulled up, by a capped picture. */
+export interface Cut {
+  /** Everything at or below this height has been moved. */
+  at: number
+  by: number
+}
+
+/**
+ * A height on the page as it would be with no sheets. This is sums on what has already been
+ * read, so unlike taking the gaps out it can run on the edit path: no reflow, and no scroll.
+ */
+export function withoutCuts(y: number, cuts: readonly Cut[]): number {
+  return cuts.reduce((plain, cut) => (cut.at <= y + 0.5 ? plain - cut.by : plain), y)
+}

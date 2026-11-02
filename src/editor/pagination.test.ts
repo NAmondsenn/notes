@@ -12,8 +12,9 @@ import {
   sheetLimit,
   sheetsFor,
   tallRuns,
+  withoutCuts,
 } from './pagination'
-import { layoutTop } from './paginationLayout'
+import { layoutTop, withoutGaps } from './paginationLayout'
 import { paginationStorage } from './paginationPlugin'
 
 const grid = sheetGrid()
@@ -796,5 +797,48 @@ describe('Pagination', () => {
     expect(dom.querySelector('[data-bid="wrap"]')!.classList.contains('pages-wrap-host')).toBe(true)
     editor.commands.setPagesView(false)
     expect(dom.querySelector('.pages-whole')).toBeNull()
+  })
+})
+
+describe('taking the gaps back out', () => {
+  test('a position loses every cut at or above it, and none below', () => {
+    const cuts = [
+      { at: 1000, by: 200 },
+      { at: 2200, by: 150.5 },
+    ]
+    expect(withoutCuts(400, cuts)).toBe(400)
+    expect(withoutCuts(999, cuts)).toBe(999)
+    expect(withoutCuts(1000, cuts)).toBe(800)
+    expect(withoutCuts(2199, cuts)).toBe(1999)
+    expect(withoutCuts(2300, cuts)).toBe(1949.5)
+  })
+
+  test('a position a hair above a cut, from rounding, still counts as past it', () => {
+    expect(withoutCuts(999.6, [{ at: 1000, by: 200 }])).toBeCloseTo(799.6)
+  })
+
+  test('a cut can be negative, for a capped picture pulling up what follows', () => {
+    expect(withoutCuts(1500, [{ at: 1000, by: -300 }])).toBe(1800)
+  })
+
+  test('nothing cut, nothing moved', () => {
+    expect(withoutCuts(1234.5, [])).toBe(1234.5)
+  })
+
+  test('taking the gaps out for a read leaves the scroll where it was', () => {
+    const canvas = document.createElement('div')
+    canvas.className = 'canvas'
+    const wrap = document.createElement('div')
+    canvas.append(wrap)
+    canvas.scrollTop = 4653
+    const read = withoutGaps(wrap, () => {
+      expect(wrap.hasAttribute('data-measuring')).toBe(true)
+      // What a browser does when the note gets shorter under the scroll.
+      canvas.scrollTop = 3415
+      return 'read'
+    })
+    expect(read).toBe('read')
+    expect(canvas.scrollTop).toBe(4653)
+    expect(wrap.hasAttribute('data-measuring')).toBe(false)
   })
 })

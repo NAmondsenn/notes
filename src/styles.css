@@ -3401,6 +3401,11 @@ kbd {
     --paper-top: 178px;
   }
 
+  /* The gaps come and go around a block, and the browser would otherwise chase it up the page. */
+  .canvas:has(.page.is-pages) {
+    overflow-anchor: none;
+  }
+
   /* The space between sheets, over any paper ruling. */
   .page.is-pages::before {
     content: '';
