@@ -53,6 +53,7 @@ import { gapFree } from './paginationLayout'
 import { paginationStorage } from './paginationPlugin'
 import { takePagesNotice } from './pagesRecovery'
 import { Toolbar } from './Toolbar'
+import { plainText, selectedWords } from './wordCount'
 import { DrawBar } from '../ink/DrawBar'
 import { overlayPictures } from '../ink/export'
 import { overlayOf } from '../ink/extension'
@@ -78,11 +79,6 @@ function readOutline(doc: PMNode): OutlineItem[] {
     return !node.isTextblock
   })
   return items
-}
-
-function plainText(doc: PMNode): string {
-  // Equations count as their formula, so they can be searched for.
-  return doc.textBetween(0, doc.content.size, '\n', (leaf) => (isMath(leaf.type.name) ? String(leaf.attrs.tex) : ' '))
 }
 
 export interface NoteViewProps {
@@ -470,6 +466,17 @@ function NoteEditor({
   const [outline, setOutline] = useState<OutlineItem[]>(() => (editor ? readOutline(editor.state.doc) : []))
   const summaryRun = useSummaryRun(note.id, editor, flush, lib)
   const [words, setWords] = useState(() => countWords(editor ? plainText(editor.state.doc) : note.text))
+  // Words in the highlighted text, shown as "12 of 340 words" the way Word does.
+  const [picked, setPicked] = useState<number | null>(null)
+  useEffect(() => {
+    if (!editor) return
+    const read = () => setPicked(selectedWords(editor.state.doc, editor.state.selection))
+    read()
+    editor.on('transaction', read)
+    return () => {
+      editor.off('transaction', read)
+    }
+  }, [editor])
 
   // On every commit, as a deps array here once missed Ctrl+Z bringing ink back, leaving the preview editable.
   useLayoutEffect(() => {
@@ -687,6 +694,7 @@ function NoteEditor({
         </div>
         <span className="status" aria-live="polite">
           <span className="status-words">
+            {picked != null && `${picked.toLocaleString()} of `}
             {words.toLocaleString()} {words === 1 ? 'word' : 'words'}
           </span>
           {pagesOn && (
