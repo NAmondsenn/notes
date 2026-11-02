@@ -8,8 +8,11 @@ A clean, free word processor for organised notes. It runs in any modern browser,
 - **Pins and tags**: pin a note to the top of the sidebar; add tags under a note's title and find notes by tag from the sidebar or by searching `#tag`.
 - **Quick switcher**: ⌘O / Ctrl+O jumps to any note by typing part of its name, or starts a new one with that name.
 - **Templates**: the arrow beside *New note* offers lecture notes, Cornell notes, a revision sheet, an essay plan, a lab report and more. Any note can be saved as a template of your own (they live in a folder called *Templates*).
-- **Writing tools**: headings, fonts and sizes (any size to one decimal place), bold/italic/underline, colours and highlights, bulleted, numbered and check lists, tables, images, links, quotes and code blocks.
+- **Writing tools**: headings, fonts and sizes (any size to one decimal place, with + and - buttons beside the size box that step through the usual sizes), bold/italic/underline, colours and highlights, bulleted, numbered and check lists, tables, images, links, quotes and code blocks.
 - **Find and replace** inside a note (⌘F / Ctrl+F).
+- **Word count** in the top bar. Highlight some text and it shows how many of the note's words are highlighted, as Word does ("12 of 340 words").
+- **Pages view**: the button in the top bar lays the note out as real A4 pages with Word's margins, with gaps between them and a *Page 2 of 5* readout. It is remembered on each device. A note with handwriting or free pictures is shown read-only while the view is on (see below).
+- **AI summary** of a note, when linked to GetFlashed: a short, accurate summary that also reads the pictures and handwriting in the note. It uses the Anthropic API key saved in GetFlashed's Settings, and each summary is kept on the server apart from the note, marked *Out of date* once the text changes.
 - **Equations**: type `$x^2$`, or use Insert → Equation. Formulas are written in LaTeX, with buttons for common symbols.
 - **PDFs and slides**: Insert → PDF or slides (or drop a PDF on the page) puts each page into the note as a picture with a line under it, ready to be written on with the pen or typed beside. PowerPoint files need saving as PDF first.
 - **Paper**: plain, lined, squared or dotted, from a note's ••• menu.
@@ -38,6 +41,7 @@ A clean, free word processor for organised notes. It runs in any modern browser,
   - "Put in text" returns a picture to the flow of the note, as a line of its own.
 - While you drag a picture it snaps to the middle of the page and to the left and right margins, and a line shows which. Hold Alt to place it freely, or nudge a selected picture with the arrow keys (Shift for bigger steps).
 - In a Word file, a free picture is placed after the paragraph it sits beside; Word's own floating layout is not written.
+- With pages view on, a note that has them is a read-only preview, because their places are stored against the text with no page gaps in it. *Draw* turns the view off while you draw and back on after; to move a free picture, turn the view off.
 
 ## Run it on this computer
 
