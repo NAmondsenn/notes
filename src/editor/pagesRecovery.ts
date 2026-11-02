@@ -1,7 +1,7 @@
 /**
  * The last line of defence for pages view. Whatever goes wrong in laying out a note, the note
- * has to open. A marker is left just before a layout starts and taken away when it has settled,
- * so finding one at startup means the page never got that far, and the view starts off.
+ * has to open. A marker is put down just before each round of layout and taken up after it,
+ * so finding one at startup means the page froze inside one, and the view starts off.
  */
 
 const TRYING = 'folio.pages.trying'

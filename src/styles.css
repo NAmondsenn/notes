@@ -3488,7 +3488,8 @@ kbd {
 }
 
 .doc-wrap[data-measuring] .doc img {
-  max-height: none;
+  --wrap-y: initial !important;
+  max-height: none !important;
 }
 
 /* A float, which can't sit above the gaps, would land at the end of the chain. */

@@ -183,6 +183,11 @@ after(async () => {
 const lastRoundWith = (id) => [...rig.rounds].reverse().find((r) => r.sent.items.some((i) => i.id === id))
 const live = async () => (await rig.subjects()).map((s) => s.name).sort()
 
+test('the settings at the top of the server say where summaries are kept', () => {
+  const source = fs.readFileSync(fileURLToPath(new URL('./server.mjs', import.meta.url)), 'utf8')
+  assert.match(source, /each summary is kept as a file in NOTES_DATA\/summaries/)
+})
+
 test('subfolder never becomes a subject', needsTidal, async () => {
   const maths = rig.notebook('sf-maths', 'Maths Sf')
   const algebra = rig.notebook('sf-algebra', 'Algebra Sf', 'sf-maths')

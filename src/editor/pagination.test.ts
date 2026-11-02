@@ -629,14 +629,40 @@ describe('Pagination', () => {
     expect(chain.children.length).toBe(0)
   })
 
-  test('says when a layout has settled, once', () => {
-    const onSettled = vi.fn()
-    paginationStorage(editor).onSettled = onSettled
+  test('the marker is down only while a round of layout runs, on every round', () => {
+    const seen: (string | null)[] = []
+    wrapHeight = () => {
+      seen.push(localStorage.getItem('folio.pages.trying'))
+      return 400
+    }
     editor.commands.setPagesView(true)
-    expect(onSettled).toHaveBeenCalledTimes(1)
+    expect(seen.length).toBeGreaterThan(0)
+    expect(localStorage.getItem('folio.pages.trying')).toBeNull()
+    seen.length = 0
     editor.commands.insertContent('x')
     runFrames()
-    expect(onSettled).toHaveBeenCalledTimes(1)
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.every((value) => value != null)).toBe(true)
+    expect(localStorage.getItem('folio.pages.trying')).toBeNull()
+  })
+
+  test('a layout still settling across frames leaves no marker between them', () => {
+    let flip = false
+    wrapHeight = () => ((flip = !flip) ? 1500 : 2800)
+    editor.commands.setPagesView(true)
+    expect(frames.length).toBeGreaterThan(0)
+    expect(localStorage.getItem('folio.pages.trying')).toBeNull()
+  })
+
+  test('the marker is taken up when a round of layout fails', () => {
+    editor.commands.setPagesView(true)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => {
+      throw new Error('no layout')
+    })
+    editor.commands.insertContent('x')
+    runFrames()
+    vi.restoreAllMocks()
+    expect(localStorage.getItem('folio.pages.trying')).toBeNull()
   })
 
   test('the chain is held to the limit while a layout settles, so a pushed block in passing does no harm', () => {

@@ -48,7 +48,7 @@ import { isMath, mathStorage } from './math'
 import { MathEditor, type MathTarget } from './MathEditor'
 import { imageFileToDataUrl, imageFiles } from './images'
 import { paginationStorage } from './paginationPlugin'
-import { clearPagesTrying, markPagesTrying, takePagesNotice } from './pagesRecovery'
+import { takePagesNotice } from './pagesRecovery'
 import { Toolbar } from './Toolbar'
 import { DrawBar } from '../ink/DrawBar'
 import { overlayPictures } from '../ink/export'
@@ -381,15 +381,12 @@ function NoteEditor({
     if (!editor) return
     const storage = paginationStorage(editor)
     storage.onChange = () => setSheets({ pages: storage.pages, current: storage.current })
-    storage.onSettled = clearPagesTrying
     storage.onGiveUp = () => {
-      clearPagesTrying()
       setPagesFailed(true)
       notifyRef.current('Pages view turned off: this note could not be laid out on pages.')
     }
     return () => {
       storage.onChange = null
-      storage.onSettled = null
       storage.onGiveUp = null
     }
   }, [editor, notifyRef])
@@ -400,10 +397,7 @@ function NoteEditor({
   }
 
   useLayoutEffect(() => {
-    // Left until the layout settles, so a page that never gets there starts with the view off next time.
-    if (pagesOn) markPagesTrying()
     editor?.commands.setPagesView(pagesOn)
-    if (!pagesOn) clearPagesTrying()
     pagesShown.current = pagesOn
     penY.current = null
   }, [editor, pagesOn])
@@ -426,6 +420,8 @@ function NoteEditor({
     setPagesFailed(false)
     setPagesWanted(!pagesOn)
   }
+
+  const onMoveRefused = useCallback(() => notifyRef.current('Turn off Pages view to move this picture.'), [notifyRef])
 
   const onInkState = useCallback((next: InkState) => {
     setInk((previous) => (previous.has === next.has && previous.bottom === next.bottom ? previous : next))
@@ -931,6 +927,8 @@ function NoteEditor({
                   settings={{ ...DEFAULT_DRAW, ...draw }}
                   readOnly={trashed}
                   onPen={onPen}
+                  pages={pagesOn}
+                  onMoveRefused={onMoveRefused}
                   onState={onInkState}
                   onEditPicture={setEditing}
                 />

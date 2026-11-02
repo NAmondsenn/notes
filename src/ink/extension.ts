@@ -4,7 +4,8 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state'
 import { Mapping } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
-import { eachHost } from './layout'
+import { gapFree } from '../editor/paginationLayout'
+import { eachHost, measure } from './layout'
 import { COLUMN_WIDTH, WRAP_GAP, type Overlay, type Picture } from './model'
 
 /**
@@ -196,6 +197,7 @@ export const Anchors = Extension.create<Record<string, never>, AnchorTops>({
 
   addProseMirrorPlugins() {
     const storage = this.storage
+    const editor = this.editor
 
     return [
       new Plugin({
@@ -233,6 +235,8 @@ export const Anchors = Extension.create<Record<string, never>, AnchorTops>({
             })
             const mapping = new Mapping()
             for (const each of transactions) mapping.appendMapping(each.mapping)
+            // The page hasn't changed yet, so this is where the block was. Goes into the note, so no gaps.
+            const tops = gapFree(editor.view.dom, () => measure(editor, true).tops)
 
             const next = overlay.map((object) => {
               if (holders.has(object.a)) return object
@@ -250,7 +254,7 @@ export const Anchors = Extension.create<Record<string, never>, AnchorTops>({
               }
               if (!id) return object
               // Until the page has been laid out again, remember where it was on the page.
-              const top = object.pin ? 0 : (storage.tops.get(object.a) ?? 0)
+              const top = object.pin ? 0 : (tops.get(object.a) ?? 0)
               return { ...object, a: id, y: top + object.y, pin: 1 as const }
             })
             setOverlay(tr, next)

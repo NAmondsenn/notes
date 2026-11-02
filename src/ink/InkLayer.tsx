@@ -25,6 +25,7 @@ import {
   WrapText,
 } from 'lucide-react'
 import { cx, useLatest } from '../lib/util'
+import { gapFree } from '../editor/paginationLayout'
 import { anchorTops, newId, overlayOf, placeWrapped, setOverlay } from './extension'
 import { eachHost, measure, measureHosts, type Block, type Layout } from './layout'
 import { recognise, straighten, type Shape } from './shapes'
@@ -78,6 +79,10 @@ interface InkLayerProps {
   /** A pen touched the page. Drawing should turn on, and fingers go back to scrolling. */
   /** A pen touched the page, at this height on the screen. */
   onPen: (y: number) => void
+  /** Pages view is on: a picture's place can't be worked out from the page while it has gaps in it. */
+  pages: boolean
+  /** Something tried to move a picture while pages view is on. */
+  onMoveRefused: () => void
   onState: (state: InkState) => void
   onEditPicture: (request: EditRequest) => void
 }
@@ -315,7 +320,7 @@ const PictureView = memo(function PictureView({
  * eraser and lasso that work on them, and the frame and buttons shown around a
  * selected picture.
  */
-export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onState, onEditPicture }: InkLayerProps) {
+export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, pages, onMoveRefused, onState, onEditPicture }: InkLayerProps) {
   const [overlay, setOverlayState] = useState<Overlay[]>(() => overlayOf(editor.state))
   const [layout, setLayout] = useState<Layout>(EMPTY_LAYOUT)
   const [selected, setSelected] = useState<ReadonlySet<string>>(NOTHING)
@@ -345,6 +350,8 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
   const settingsRef = useLatest(settings)
   const readOnlyRef = useLatest(readOnly)
   const onPenRef = useLatest(onPen)
+  const pagesRef = useLatest(pages)
+  const onMoveRefusedRef = useLatest(onMoveRefused)
 
   const active = overlay.length > 0 || drawing
 
@@ -416,22 +423,25 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
         const latest = overlayOf(editor.state)
         const hosts = hostIds(editor)
         if (!latest.some((o) => o.pin || isAdrift(o, hosts))) return
-        const fresh = measure(editor, true)
         const tr = editor.state.tr
-        const anchor = anchorer(fresh, editor)
-        const fixed = latest.map((o) => {
-          const wrapped = o.t === 'i' && o.l === 'w'
-          if (!o.pin) {
-            if (!isAdrift(o, hosts)) return o
-            const top = (fresh.tops.get(o.a) ?? 0) + o.y
-            const at = anchor(tr, top, true)
-            return at ? ({ ...o, a: at.id, y: round1(Math.max(0, top - at.top)) } as Overlay) : o
-          }
-          const { pin: _pin, ...rest } = o
-          // While pinned, `y` is measured from the top of the page.
-          const at = wrapped ? anchor(tr, o.y, true) : null
-          if (at) return { ...rest, a: at.id, y: round1(Math.max(0, o.y - at.top)) } as Overlay
-          return { ...rest, y: round1(o.y - (fresh.tops.get(o.a) ?? 0)) } as Overlay
+        // These go into the note, so they are read with no gaps in the page.
+        const fixed = gapFree(editor.view.dom, () => {
+          const fresh = measure(editor, true)
+          const anchor = anchorer(fresh, editor)
+          return latest.map((o) => {
+            const wrapped = o.t === 'i' && o.l === 'w'
+            if (!o.pin) {
+              if (!isAdrift(o, hosts)) return o
+              const top = (fresh.tops.get(o.a) ?? 0) + o.y
+              const at = anchor(tr, top, true)
+              return at ? ({ ...o, a: at.id, y: round1(Math.max(0, top - at.top)) } as Overlay) : o
+            }
+            const { pin: _pin, ...rest } = o
+            // While pinned, `y` is measured from the top of the page.
+            const at = wrapped ? anchor(tr, o.y, true) : null
+            if (at) return { ...rest, a: at.id, y: round1(Math.max(0, o.y - at.top)) } as Overlay
+            return { ...rest, y: round1(o.y - (fresh.tops.get(o.a) ?? 0)) } as Overlay
+          })
         })
         if (fixed.every((o, i) => o === latest[i])) return
         editor.view.dispatch(setOverlay(tr, fixed).setMeta('addToHistory', false))
@@ -491,9 +501,9 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
 
   const commit = useCallback(
     (build: (tr: Transaction, current: Overlay[], fresh: Layout) => Overlay[] | null) => {
-      const fresh = measure(editor, true)
       const tr = editor.state.tr
-      const next = build(tr, overlayOf(editor.state), fresh)
+      // Whatever this builds goes into the note, so it is read with no gaps in the page.
+      const next = gapFree(editor.view.dom, () => build(tr, overlayOf(editor.state), measure(editor, true)))
       if (!next) return
       editor.view.dispatch(closeHistory(setOverlay(tr, next)))
     },
@@ -513,6 +523,7 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
     (dx: number, dy: number) => {
       const ids = selectedRef.current
       if (!ids.size || (!dx && !dy)) return
+      if (pagesRef.current) return onMoveRefusedRef.current()
       commit((tr, current, fresh) => {
         const anchor = anchorer(fresh, editor)
         return current.map((object) => {
@@ -525,7 +536,7 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
         })
       })
     },
-    [commit, selectedRef],
+    [commit, selectedRef, pagesRef, onMoveRefusedRef],
   )
 
   const selectionBox = useMemo(() => {
@@ -879,6 +890,13 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
       } else if (g.kind === 'move') {
         // A click that wobbles a little should select, not nudge.
         if (!g.dragging && Math.hypot(event.clientX - g.cx, event.clientY - g.cy) < SLOP) return
+        if (pagesRef.current) {
+          // Where it was dropped could only be read from a page with gaps in it.
+          gesture.current = null
+          setShift(null)
+          onMoveRefusedRef.current()
+          return
+        }
         g.dragging = true
         const [x, y] = pointOf(event)
         let dx = x - g.x
@@ -1119,6 +1137,7 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
 
   const startResize = (corner: Corner, isInline: boolean, start: Box) => (event: ReactPointerEvent) => {
     if (gesture.current) return
+    if (pages && !isInline) return onMoveRefused()
     event.preventDefault()
     event.stopPropagation()
     capture(event.pointerId)
@@ -1163,6 +1182,7 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
   /** Put a free picture in front of the text, behind it, or have the text flow around it. */
   const setLayer = (picture: Picture, layer: PictureLayer) => {
     if (layerOf(picture) === layer) return
+    if (pages) return onMoveRefused()
     if (layer === 'wrap') nameParagraphs()
     commit((tr, current, fresh) => {
       const anchor = anchorer(fresh, editor)
@@ -1186,6 +1206,7 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
 
   /** Lift a picture out of the text so it can be put anywhere. */
   const freeInline = (target: InlinePicture) => {
+    if (pages) return onMoveRefused()
     const state = editor.state
     const node = state.doc.nodeAt(target.pos)
     if (node?.type.name !== 'image') return
@@ -1224,7 +1245,7 @@ export function InkLayer({ editor, page, drawing, settings, readOnly, onPen, onS
   /** Put a free picture back into the text, after the block it is nearest to. */
   const settlePicture = (picture: Picture) => {
     const state = editor.state
-    const fresh = measure(editor, true)
+    const fresh = gapFree(editor.view.dom, () => measure(editor, true))
     const top = (picture.pin ? 0 : (fresh.tops.get(picture.a) ?? 0)) + picture.y
     let at = 0
     for (const block of fresh.blocks) {

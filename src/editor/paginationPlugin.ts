@@ -16,6 +16,7 @@ import {
   type WrappedPicture,
 } from './pagination'
 import { enterPrint, leavePrint, paperGrid } from './paginationPrint'
+import { clearPagesTrying, markPagesTrying } from './pagesRecovery'
 import { headingHeight, layoutTop, readTallBlocks, splitsByRows, tableRows, tooTall, withoutGaps } from './paginationLayout'
 
 declare module '@tiptap/core' {
@@ -34,8 +35,6 @@ export interface PaginationStorage {
   onChange: (() => void) | null
   /** Called when the view has turned itself off rather than let the layout run away. */
   onGiveUp: (() => void) | null
-  /** Called the first time a layout settles after the view comes on. */
-  onSettled: (() => void) | null
 }
 
 export function paginationStorage(editor: Editor): PaginationStorage {
@@ -184,8 +183,6 @@ class PageFlow {
   /** Where the reader was, to go back to after printing. */
   private scrollTop = 0
   private printMedia: MediaQueryList | null = null
-  /** Until the first layout has settled. */
-  private starting = false
 
   constructor(
     private readonly view: EditorView,
@@ -232,7 +229,6 @@ class PageFlow {
     this.observer.observe(this.wrap)
     // The title and tags above the column move everything when they change height.
     for (let el = this.wrap.previousElementSibling; el; el = el.previousElementSibling) this.observer.observe(el)
-    this.starting = true
     this.run()
     // Editors share the storage, so the count may match the last note's and not count as a change.
     this.storage.onChange?.()
@@ -332,11 +328,15 @@ class PageFlow {
   private run() {
     // Touching the DOM around a composition can end it, and lose what is being typed.
     if (this.view.composing || !this.view.dom.isConnected) return
+    // Left only for as long as this takes, so finding it at startup means it never finished.
+    markPagesTrying()
     try {
       this.settle()
     } catch (err) {
       console.error(err)
       this.giveUp()
+    } finally {
+      clearPagesTrying()
     }
   }
 
@@ -353,10 +353,6 @@ class PageFlow {
     if ((settled && over) || this.unsettled > MAX_UNSETTLED || this.tooRestless(pass > 1)) return this.giveUp()
     if (this.printing) return
     if (!settled) this.schedule()
-    else if (this.starting) {
-      this.starting = false
-      this.storage.onSettled?.()
-    }
     this.publish(this.sheets, this.visibleSheet() + 1)
   }
 
@@ -580,7 +576,7 @@ export const Pagination = Extension.create<Record<string, never>, PaginationStor
   name: 'pagination',
 
   addStorage() {
-    return { pages: 1, current: 1, onChange: null, onGiveUp: null, onSettled: null }
+    return { pages: 1, current: 1, onChange: null, onGiveUp: null }
   },
 
   addCommands() {

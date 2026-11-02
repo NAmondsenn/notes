@@ -31,12 +31,23 @@ export function layoutTop(el: HTMLElement, ancestor: HTMLElement): number {
  * can inflate a block's height or move a block.
  */
 export function withoutGaps<T>(wrap: HTMLElement, read: () => T): T {
+  if (wrap.hasAttribute('data-measuring')) return read()
   wrap.setAttribute('data-measuring', '')
   try {
     return read()
   } finally {
     wrap.removeAttribute('data-measuring')
   }
+}
+
+/**
+ * Read the page as it would be with no sheets. Anything that goes into the note has to come
+ * from here: a gap is no part of the note, and a paragraph pushed down by one keeps
+ * the top of its box on the sheet before.
+ */
+export function gapFree<T>(dom: Element, read: () => T): T {
+  const wrap = dom.closest<HTMLElement>('.doc-wrap')
+  return wrap ? withoutGaps(wrap, read) : read()
 }
 
 /** The rows of a table, leaving out the gaps put between them. */
