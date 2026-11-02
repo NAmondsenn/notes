@@ -470,11 +470,27 @@ function NoteEditor({
   const [picked, setPicked] = useState<number | null>(null)
   useEffect(() => {
     if (!editor) return
-    const read = () => setPicked(selectedWords(editor.state.doc, editor.state.selection))
+    // The total otherwise waits for the save, 500 ms after typing, which would show "11 of 7 words" for a moment.
+    let counted: PMNode | null = null
+    const read = () => {
+      const { doc, selection } = editor.state
+      const count = selectedWords(doc, selection)
+      setPicked(count)
+      if (count != null && doc !== counted) {
+        counted = doc
+        setWords(countWords(plainText(doc)))
+      }
+    }
+    // Moving into the title or another box hides the highlight, so stop counting it.
+    const onBlur = ({ event }: { event: FocusEvent }) => {
+      if ((event.relatedTarget as HTMLElement | null)?.matches('input, textarea, [contenteditable="true"]')) setPicked(null)
+    }
     read()
     editor.on('transaction', read)
+    editor.on('blur', onBlur)
     return () => {
       editor.off('transaction', read)
+      editor.off('blur', onBlur)
     }
   }, [editor])
 
@@ -694,7 +710,8 @@ function NoteEditor({
         </div>
         <span className="status" aria-live="polite">
           <span className="status-words">
-            {picked != null && `${picked.toLocaleString()} of `}
+            {/* Kept out of the live region: a screen reader would read "1 of", "2 of" on every key, and it reads the selection anyway. */}
+            {picked != null && <span aria-hidden="true">{picked.toLocaleString()} of </span>}
             {words.toLocaleString()} {words === 1 ? 'word' : 'words'}
           </span>
           {pagesOn && (
