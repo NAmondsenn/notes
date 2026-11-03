@@ -16,11 +16,13 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           # The packages in the lock ask for 22.13 or newer.
           node-version: 22
+          # No npm cache: each run installs fresh from the lock file.
+          package-manager-cache: false
       - name: Install
         run: npm ci
       - name: Tests
