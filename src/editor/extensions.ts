@@ -1,6 +1,6 @@
 import { Extension, type Editor } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
-import { NodeSelection, type SelectionRange } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection, type SelectionRange } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { Placeholder } from '@tiptap/extensions'
 import TextAlign from '@tiptap/extension-text-align'
@@ -106,6 +106,49 @@ export function selectedImage(editor: Editor): { align: 'left' | 'center' | 'rig
   if (!(selection instanceof NodeSelection) || selection.node.type.name !== 'image') return null
   const align = selection.node.attrs.align as string | null
   return { align: align === 'center' || align === 'right' ? align : 'left' }
+}
+
+/**
+ * Puts a picture in at the caret, or at `pos` for a drop, and leaves the caret on a line under it.
+ * Left selected, the picture would be replaced by the first key typed. A picture put on an empty
+ * line goes above that line rather than taking its place, so there is always somewhere to type.
+ */
+export function insertPicture(editor: Editor, src: string, pos?: number): boolean {
+  const { state } = editor
+  const image = state.schema.nodes.image
+  const $at = pos == null ? state.selection.$from : state.doc.resolve(pos)
+  const blankLine =
+    (pos != null || state.selection.empty) &&
+    $at.parent.type.name === 'paragraph' &&
+    $at.parent.content.size === 0 &&
+    $at.node(-1).canReplaceWith($at.index(-1), $at.index(-1), image)
+  if (blankLine) {
+    const before = $at.before()
+    return editor
+      .chain()
+      .focus()
+      .insertContentAt(before, { type: 'image', attrs: { src } }, { updateSelection: false })
+      .setTextSelection(before + 2)
+      .run()
+  }
+  return editor
+    .chain()
+    .focus()
+    .insertContentAt(pos ?? { from: state.selection.from, to: state.selection.to }, { type: 'image', attrs: { src } })
+    .command(({ tr }) => {
+      const { selection } = tr
+      if (!(selection instanceof NodeSelection) || selection.node.type !== image) return true
+      // Onto the start of the line after the picture, or a new line when nothing typeable follows.
+      const $after = tr.doc.resolve(selection.to)
+      if (!$after.nodeAfter?.isTextblock) {
+        const paragraph = tr.doc.type.schema.nodes.paragraph
+        if (!$after.parent.canReplaceWith($after.index(), $after.index(), paragraph)) return true
+        tr.insert(selection.to, paragraph.create())
+      }
+      tr.setSelection(TextSelection.create(tr.doc, selection.to + 1))
+      return true
+    })
+    .run()
 }
 
 /** Font sizes are kept to one decimal place, within what is sensible on a page. */

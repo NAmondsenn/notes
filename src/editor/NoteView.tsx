@@ -43,7 +43,7 @@ import type { Library } from '../lib/library'
 import { countTags } from '../lib/tags'
 import type { NoteMeta, Notebook, Paper, TitleAlign } from '../lib/types'
 import { countWords, cx, formatDateTime, pickFiles, safeFilename, saveFile, useLatest, useLocalState, useNarrow } from '../lib/util'
-import { extensions } from './extensions'
+import { extensions, insertPicture } from './extensions'
 import { findStep } from './find'
 import { FindBar } from './FindBar'
 import { isMath, mathStorage } from './math'
@@ -255,13 +255,14 @@ function NoteEditor({
 
   const insertImages = useCallback(
     async (files: File[], pos?: number) => {
+      let at = pos
       for (const file of files) {
         try {
           const src = await imageFileToDataUrl(file)
           const editor = editorRef.current
           if (!editor || editor.isDestroyed) return
-          if (pos == null) editor.chain().focus().setImage({ src }).run()
-          else editor.chain().focus().insertContentAt(pos, { type: 'image', attrs: { src } }).run()
+          // The caret ends up under each picture, so the next one follows it there.
+          if (insertPicture(editor, src, at)) at = undefined
         } catch {
           notifyRef.current('That image could not be added.')
         }
