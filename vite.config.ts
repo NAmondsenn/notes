@@ -17,7 +17,8 @@ export default defineConfig(({ mode }) => {
     test: { exclude: ['node_modules/**', 'dist/**', 'server/**'] },
     build: {
       // The editor is one large bundle by nature; it is cached for offline use after the first visit.
-      chunkSizeWarningLimit: 900,
+      // Tiptap 3 took it from about 830 kB to 920 kB.
+      chunkSizeWarningLimit: 1000,
     },
     plugins: [
       react(),

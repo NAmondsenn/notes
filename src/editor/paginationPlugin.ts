@@ -25,6 +25,9 @@ declare module '@tiptap/core' {
       setPagesView: (on: boolean) => ReturnType
     }
   }
+  interface Storage {
+    pagination: PaginationStorage
+  }
 }
 
 export interface PaginationStorage {
@@ -38,7 +41,7 @@ export interface PaginationStorage {
 }
 
 export function paginationStorage(editor: Editor): PaginationStorage {
-  return editor.storage.pagination as PaginationStorage
+  return editor.storage.pagination
 }
 
 /** Measure-and-apply rounds in one frame. Each block too tall for a sheet can need one. */
@@ -230,7 +233,7 @@ class PageFlow {
     // The title and tags above the column move everything when they change height.
     for (let el = this.wrap.previousElementSibling; el; el = el.previousElementSibling) this.observer.observe(el)
     this.run()
-    // Editors share the storage, so the count may match the last note's and not count as a change.
+    // The count may match the last note's readout and so not count as a change.
     this.storage.onChange?.()
   }
 

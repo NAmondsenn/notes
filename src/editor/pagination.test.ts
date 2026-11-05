@@ -817,3 +817,16 @@ describe('taking the gaps out', () => {
     expect(wrap.hasAttribute('data-measuring')).toBe(false)
   })
 })
+
+describe('tables in the editor', () => {
+  test('are bare table elements, which pages view splits by rows', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const editor = new Editor({ element: host, extensions, content: '<table><tr><td><p>a</p></td></tr></table>' })
+    const table = editor.view.nodeDOM(0)
+    const isTable = table instanceof HTMLTableElement
+    editor.destroy()
+    host.remove()
+    expect(isTable).toBe(true)
+  })
+})

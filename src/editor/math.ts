@@ -8,6 +8,9 @@ declare module '@tiptap/core' {
       insertMath: (block?: boolean) => ReturnType
     }
   }
+  interface Storage {
+    mathInline: MathStorage
+  }
 }
 
 /** What the note view registers so that an equation can ask to be edited. */
@@ -44,7 +47,7 @@ export function typeset(el: HTMLElement, tex: string, block: boolean) {
 export const isMath = (name: string) => name === 'mathInline' || name === 'mathBlock'
 
 export function mathStorage(editor: Editor): MathStorage {
-  return editor.storage.mathInline as MathStorage
+  return editor.storage.mathInline
 }
 
 function mathNode(name: 'mathInline' | 'mathBlock') {

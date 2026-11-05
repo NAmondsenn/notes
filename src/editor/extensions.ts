@@ -2,21 +2,13 @@ import { Extension, type Editor } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { NodeSelection, type SelectionRange } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
-import Underline from '@tiptap/extension-underline'
-import Link from '@tiptap/extension-link'
-import Placeholder from '@tiptap/extension-placeholder'
+import { Placeholder } from '@tiptap/extensions'
 import TextAlign from '@tiptap/extension-text-align'
 import Highlight from '@tiptap/extension-highlight'
-import TaskList from '@tiptap/extension-task-list'
-import TaskItem from '@tiptap/extension-task-item'
-import Table from '@tiptap/extension-table'
-import TableRow from '@tiptap/extension-table-row'
-import TableCell from '@tiptap/extension-table-cell'
-import TableHeader from '@tiptap/extension-table-header'
+import { TaskList, TaskItem } from '@tiptap/extension-list'
+import { Table, TableRow, TableCell, TableHeader } from '@tiptap/extension-table'
 import Image from '@tiptap/extension-image'
-import TextStyle from '@tiptap/extension-text-style'
-import Color from '@tiptap/extension-color'
-import FontFamily from '@tiptap/extension-font-family'
+import { TextStyle, Color, FontFamily } from '@tiptap/extension-text-style'
 import Subscript from '@tiptap/extension-subscript'
 import Superscript from '@tiptap/extension-superscript'
 import { Anchors, NoteDocument } from '../ink/extension'
@@ -180,24 +172,34 @@ export const extensions = [
   NoteDocument,
   Anchors,
   Pagination,
-  StarterKit.configure({ document: false, heading: { levels: [1, 2, 3] } }),
-  Underline,
-  Link.configure({
-    openOnClick: false,
-    autolink: true,
-    HTMLAttributes: { rel: 'noopener noreferrer', target: '_blank' },
+  StarterKit.configure({
+    document: false,
+    heading: { levels: [1, 2, 3] },
+    link: {
+      openOnClick: false,
+      autolink: true,
+      HTMLAttributes: { rel: 'noopener noreferrer', target: '_blank' },
+      // Tiptap 3 stopped linking bare addresses such as 192.168.0.1 and localhost; keep linking them as before.
+      shouldAutoLink: (url) => !!url,
+    },
+    // Tiptap 3 added these; each changes how editing behaves, and a trailing paragraph would change every saved note.
+    listKeymap: false,
+    trailingNode: false,
+    codeBlock: { exitOnArrowUp: false },
   }),
   Placeholder.configure({ placeholder: 'Start writing…' }),
   TextAlign.configure({ types: ['heading', 'paragraph'] }),
   NoteHighlight.configure({ multicolor: true }),
   TaskList,
   TaskItem.configure({ nested: true }),
-  Table.configure({ resizable: false }),
+  // Tiptap 3 wraps every table in a div of its own; pages view splits tables by rows and needs the table itself.
+  Table.configure({ resizable: false, View: null }),
   TableRow,
   TableHeader,
   TableCell,
   NoteImage.configure({ allowBase64: true }),
-  TextStyle,
+  // Tiptap 3 merges nested spans in pasted text by default; keep reading them as before.
+  TextStyle.configure({ mergeNestedSpanStyles: false }),
   Color,
   FontFamily,
   FontSize,

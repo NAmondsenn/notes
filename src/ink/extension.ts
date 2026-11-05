@@ -7,6 +7,12 @@ import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { eachHost } from './layout'
 import { COLUMN_WIDTH, WRAP_GAP, type Overlay, type Picture } from './model'
 
+declare module '@tiptap/core' {
+  interface Storage {
+    anchors: AnchorTops
+  }
+}
+
 /**
  * The document carries its pen strokes and free pictures in an `overlay`
  * attribute, so they are saved, synced and undone together with the text.
@@ -134,7 +140,7 @@ function wrappedPictures(state: EditorState, storage: AnchorTops): Picture[] {
 }
 
 export function anchorTops(editor: Editor): AnchorTops {
-  return editor.storage.anchors as AnchorTops
+  return editor.storage.anchors
 }
 
 /**
