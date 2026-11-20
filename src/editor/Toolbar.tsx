@@ -1,8 +1,10 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import type { Editor } from '@tiptap/react'
+import { NodeSelection } from '@tiptap/pm/state'
 import {
   Baseline,
   Bold,
+  Bookmark,
   ChevronDown,
   Code,
   ExternalLink,
@@ -345,6 +347,9 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
   const highlight = editor.isActive('highlight')
     ? ((editor.getAttributes('highlight').color as string | undefined) ?? HIGHLIGHT_COLORS[0].value)
     : null
+  const { selection } = editor.state
+  const keyFact =
+    selection instanceof NodeSelection ? !!selection.node.attrs.keyFact : editor.isActive('keyFact')
   // Alignment goes to the title while the caret is there, to a picture when one is selected, else to the text.
   const image = titleAlign ? null : selectedImage(editor)
   const align =
@@ -548,6 +553,10 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
             />
           )}
         </Dropdown>
+
+        <Tool label={`Key fact (${SHIFT}${MOD}K)`} active={keyFact} onClick={() => editor.chain().focus().toggleKeyFact().run()}>
+          <Bookmark size={ICON} />
+        </Tool>
 
         <Dropdown
           button={({ ref, open, toggle }) => (

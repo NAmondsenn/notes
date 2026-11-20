@@ -22,6 +22,7 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
       ['Underline', 'Mod+U'],
       ['Strikethrough', 'Mod+Shift+S'],
       ['Highlight', 'Mod+Shift+H'],
+      ['Key fact', 'Mod+Shift+K'],
       ['Superscript', 'Mod+.'],
       ['Subscript', 'Mod+,'],
       ['Inline code', 'Mod+E'],

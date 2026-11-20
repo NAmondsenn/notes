@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { ChevronRight, ExternalLink, FolderInput, FolderPlus, Layers, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Bookmark, ChevronRight, ExternalLink, FolderInput, FolderPlus, Layers, Pencil, Plus, Trash2 } from 'lucide-react'
 import type { FolderDrag } from '../lib/folderDrag'
 import type { FolderNode } from '../lib/folders'
 import { NOTEBOOK_COLORS } from '../lib/library'
@@ -18,6 +18,9 @@ export interface FolderContext {
   counts: Map<string, number>
   /** Where a top-level folder's flashcards are, or null (see flashcardsHref). */
   flashcards: (folderId: string) => string | null
+  /** The subject whose Key facts page is open, if one is. */
+  keyFactsId: string | null
+  onKeyFacts: (folderId: string) => void
   drag: FolderDrag
   renderNote: (note: NoteMeta) => ReactNode
   onToggle: (id: string) => void
@@ -30,7 +33,7 @@ export interface FolderContext {
 }
 
 /**
- * A folder and what is in it: a Flashcards row (top-level folders only, when Tidal has a deck), its
+ * A folder and what is in it: a Key facts row and a Flashcards row (top-level folders only, the second when Tidal has a deck), its
  * subfolders, then its notes. Recursive. `depth` is how many folders it is inside in the sidebar.
  */
 export function FolderRow({ node, depth, ctx }: { node: FolderNode; depth: number; ctx: FolderContext }) {
@@ -92,6 +95,17 @@ export function FolderRow({ node, depth, ctx }: { node: FolderNode; depth: numbe
       </div>
       {open && (
         <>
+          {isTop && (
+            <button
+              type="button"
+              className={cx('row fc-row', ctx.keyFactsId === nb.id && 'is-current')}
+              aria-current={ctx.keyFactsId === nb.id ? 'page' : undefined}
+              onClick={() => ctx.onKeyFacts(nb.id)}
+            >
+              <Bookmark size={14} className="trash-icon" />
+              <span className="row-title">Key facts</span>
+            </button>
+          )}
           {flashcards && (
             <a className="row fc-row" href={flashcards} target="_blank" rel="noreferrer">
               <Layers size={14} className="trash-icon" />
@@ -103,7 +117,7 @@ export function FolderRow({ node, depth, ctx }: { node: FolderNode; depth: numbe
             <FolderRow key={child.notebook.id} node={child} depth={depth + 1} ctx={ctx} />
           ))}
           {notes.map((note) => ctx.renderNote(note))}
-          {/* The Flashcards row is not a note, so it doesn't count here. */}
+          {/* The Key facts and Flashcards rows are not notes, so they don't count here. */}
           {!notes.length && !node.children.length && (
             <button type="button" className="nb-empty" onClick={() => ctx.onNewNote(nb.id)}>
               No notes yet. Add one

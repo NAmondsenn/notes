@@ -46,6 +46,8 @@ import { countWords, cx, formatDateTime, pickFiles, safeFilename, saveFile, useL
 import { extensions, insertPicture } from './extensions'
 import { findStep } from './find'
 import { FindBar } from './FindBar'
+import { readKeyFacts, selectKeyFact } from './keyFacts'
+import { KeyFactMarks } from './KeyFactMarks'
 import { isMath, mathStorage } from './math'
 import { MathEditor, type MathTarget } from './MathEditor'
 import { imageFileToDataUrl, imageFiles } from './images'
@@ -62,6 +64,7 @@ import { DEFAULT_DRAW, PAGE_WIDTH, type DrawSettings } from '../ink/model'
 
 const ImageEditor = lazy(() => import('../ink/ImageEditor'))
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform)
+const FORMAT_KEYS: Record<string, true> = { b: true, i: true, u: true }
 
 interface OutlineItem {
   level: number
@@ -92,6 +95,9 @@ export interface NoteViewProps {
   onOpen: (id: string) => void
   onSaveAsTemplate: (note: NoteMeta) => void
   notify: (message: string) => void
+  /** A key fact to show once the note is open, by its place in the note (from the Key facts page). */
+  revealFact?: number | null
+  onRevealed?: () => void
 }
 
 const PAPERS: { id: Paper | null; label: string }[] = [
@@ -170,6 +176,8 @@ function NoteEditor({
   onOpen,
   onSaveAsTemplate,
   notify,
+  revealFact,
+  onRevealed,
 }: NoteViewProps & { body: { current: JSONContent | string } }) {
   const trashed = note.trashedAt != null
   const [saving, setSaving] = useState(false)
@@ -211,6 +219,8 @@ function NoteEditor({
   const [math, setMath] = useState<MathTarget | null>(null)
   const [canvasEl, setCanvasEl] = useState<HTMLElement | null>(null)
   const [pageEl, setPageEl] = useState<HTMLElement | null>(null)
+  const [docWrapEl, setDocWrapEl] = useState<HTMLElement | null>(null)
+  const [canvasWrapEl, setCanvasWrapEl] = useState<HTMLElement | null>(null)
   const [pageHeight, setPageHeight] = useState(0)
   // Pages view is remembered per device. Drawing takes it off, because ink is only ever placed
   // on the continuous page, and a note it couldn't lay out stays off until asked again.
@@ -608,6 +618,17 @@ function NoteEditor({
       } else if (mod && !e.altKey && e.code === 'KeyG' && findingRef.current && editorRef.current) {
         e.preventDefault()
         findStep(editorRef.current, e.shiftKey ? -1 : 1)
+      } else if (mod && !e.altKey && !e.shiftKey && FORMAT_KEYS[e.key.toLowerCase()] && editorRef.current) {
+        // With the caret on a toolbar button or the page around the text, the browser would take
+        // these (Firefox opens its bookmarks sidebar on Ctrl+B), so they go to the note instead.
+        const ed = editorRef.current
+        const target = e.target as HTMLElement | null
+        if (target && ed.view.dom.contains(target)) return
+        e.preventDefault()
+        if (drawingRef.current || !ed.isEditable || target?.closest('input, textarea, select, [contenteditable="true"]')) return
+        const chain = ed.chain().focus()
+        const key = e.key.toLowerCase()
+        ;(key === 'b' ? chain.toggleBold() : key === 'i' ? chain.toggleItalic() : chain.toggleUnderline()).run()
       } else if (drawingRef.current && !mod && !e.altKey && !e.defaultPrevented) {
         const target = e.target as HTMLElement | null
         if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? '')) return
@@ -690,6 +711,25 @@ function NoteEditor({
     if (narrow) setOutlineSheet(false)
     else editor.commands.setTextSelection(item.pos + 1)
   }
+
+  // Opened from the Key facts page: show that fact, a third of the way down, once the page is laid out.
+  useEffect(() => {
+    if (revealFact == null || !editor || !canvasEl) return
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        onRevealed?.()
+        const item = readKeyFacts(editor.state.doc)[revealFact]
+        if (!item) return
+        selectKeyFact(editor, item, !narrow)
+        const box =
+          item.kind === 'image'
+            ? (editor.view.nodeDOM(item.pos) as HTMLElement | null)?.getBoundingClientRect()
+            : editor.view.coordsAtPos(item.from)
+        if (box) canvasEl.scrollTop += box.top - canvasEl.getBoundingClientRect().top - canvasEl.clientHeight / 3
+      })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [revealFact, editor, canvasEl, narrow, onRevealed])
 
   const title = note.title.trim() || 'Untitled'
   const titleAlign: TitleAlign = note.titleAlign ?? 'left'
@@ -907,7 +947,7 @@ function NoteEditor({
       )}
 
       <div className="workspace">
-        <div className="canvas-wrap">
+        <div className="canvas-wrap" ref={setCanvasWrapEl}>
           {finding && editor && (
             <FindBar
               editor={editor}
@@ -985,12 +1025,23 @@ function NoteEditor({
               />
             </div>
             <div
+              ref={setDocWrapEl}
               className="doc-wrap"
               style={fixed ? { minHeight: ink.bottom + (drawing ? 640 : pagesOn ? 0 : 120) } : undefined}
             >
               {/* The floats that make the gaps between sheets. They come before the note, outside it. */}
               <div className="page-gaps" aria-hidden="true" />
               <EditorContent className="doc-host" editor={editor} />
+              {editor && (
+                <KeyFactMarks
+                  editor={editor}
+                  wrap={docWrapEl}
+                  canvas={canvasEl}
+                  rail={canvasWrapEl}
+                  scale={shrunk ? scale : 1}
+                  focus={!narrow}
+                />
+              )}
               {editor && (
                 <InkLayer
                   editor={editor}

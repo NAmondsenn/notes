@@ -14,6 +14,7 @@ import Superscript from '@tiptap/extension-superscript'
 import { Anchors, NoteDocument } from '../ink/extension'
 import { isDark } from '../lib/color'
 import { Find } from './find'
+import { KeyFact } from './keyFacts'
 import { MathBlock, MathInline } from './math'
 import { Pagination } from './paginationPlugin'
 
@@ -95,6 +96,12 @@ const NoteImage = Image.extend({
           return value === 'center' || value === 'right' ? value : null
         },
         renderHTML: (attrs) => (attrs.align ? { 'data-align': attrs.align } : {}),
+      },
+      /** Picked out for the Key facts page (see keyFacts.ts). */
+      keyFact: {
+        default: null,
+        parseHTML: (el) => (el.hasAttribute('data-key-fact') ? true : null),
+        renderHTML: (attrs) => (attrs.keyFact ? { 'data-key-fact': '' } : {}),
       },
     }
   },
@@ -233,6 +240,7 @@ export const extensions = [
   Placeholder.configure({ placeholder: 'Start writing…' }),
   TextAlign.configure({ types: ['heading', 'paragraph'] }),
   NoteHighlight.configure({ multicolor: true }),
+  KeyFact,
   TaskList,
   TaskItem.configure({ nested: true }),
   // Tiptap 3 wraps every table in a div of its own; pages view splits tables by rows and needs the table itself.

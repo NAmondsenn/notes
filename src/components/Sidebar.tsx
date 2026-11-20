@@ -47,6 +47,9 @@ import { Dropdown, MenuDivider, MenuItem, MenuLabel, MoreButton } from './Popove
 export interface SidebarProps {
   lib: Library
   currentId: string | null
+  /** The subject whose Key facts page is open, if one is. */
+  keyFactsId: string | null
+  onKeyFacts: (folderId: string) => void
   collapsed: string[]
   sort: SortMode
   theme: ThemeMode
@@ -319,6 +322,8 @@ export function Sidebar(props: SidebarProps) {
     notes: byNotebook,
     counts,
     flashcards: (id) => flashcardsHref(tidal.data, tidal.reachable, id),
+    keyFactsId: props.keyFactsId,
+    onKeyFacts: props.onKeyFacts,
     drag,
     renderNote: (note) => noteRow(note),
     onToggle: props.onToggleNotebook,

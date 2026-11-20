@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FileUp, PanelLeft, SquarePen } from 'lucide-react'
 import { Dialog, type DialogRequest } from './components/Dialog'
+import { KeyFactsView } from './components/KeyFactsView'
 import { Shortcuts } from './components/Shortcuts'
 import { Sidebar } from './components/Sidebar'
 import { Switcher } from './components/Switcher'
@@ -53,12 +54,16 @@ export default function App() {
   const narrow = useNarrow()
   const [dialog, setDialog] = useState<DialogRequest | null>(null)
   const [focusTitleFor, setFocusTitleFor] = useState<string | null>(null)
+  // The subject whose Key facts page is showing in place of a note, and a fact to show once its note opens.
+  const [keyFactsFor, setKeyFactsFor] = useState<string | null>(null)
+  const [revealFact, setRevealFact] = useState<{ noteId: string; index: number } | null>(null)
   // Bumped when the open note has been replaced in storage (a restore, or a
   // change from another device), so that it is loaded again.
   const [epoch, setEpoch] = useState(0)
   const sync = useSyncState()
 
   const current = lib.notes.find((n) => n.id === currentId) ?? null
+  const keyFactsFolder = keyFactsFor ? lib.notebooks.find((nb) => nb.id === keyFactsFor && !nb.parentId) : undefined
   const currentNotebook = current ? lib.notebooks.find((nb) => nb.id === current.notebookId) : undefined
   // The subject of the open note is its top-level folder; a note in an orphan folder or Unfiled has none.
   const currentSubject = current && current.trashedAt == null ? topFolderOf(lib.notebooks, current.notebookId) : undefined
@@ -152,12 +157,26 @@ export default function App() {
   }, [lib.ready, lib.notes, current, setCurrentId])
 
   const openNote = useEvent((id: string) => {
+    setKeyFactsFor(null)
     setCurrentId(id)
     setFocusTitleFor(null)
     if (isNarrow()) setSidebarOpen(false)
   })
 
+  const openKeyFacts = useEvent((folderId: string) => {
+    setKeyFactsFor(folderId)
+    if (isNarrow()) setSidebarOpen(false)
+  })
+
+  const openFact = useEvent((noteId: string, index: number) => {
+    setRevealFact(index >= 0 ? { noteId, index } : null)
+    openNote(noteId)
+  })
+
+  const factRevealed = useEvent(() => setRevealFact(null))
+
   const newNote = useEvent((notebookId?: string, init?: NewNote) => {
+    setKeyFactsFor(null)
     const target =
       notebookId ??
       (current && current.trashedAt == null ? currentNotebook?.id : undefined) ??
@@ -388,7 +407,11 @@ export default function App() {
     const onKey = (event: KeyboardEvent) => {
       // AltGr is how many keyboards type ordinary letters, so it never counts as a shortcut.
       if (!(event.metaKey || event.ctrlKey) || event.getModifierState?.('AltGraph')) return
-      if (event.key === '/' && !event.shiftKey && !event.altKey) {
+      if (!event.altKey && !event.shiftKey && /^[biu]$/i.test(event.key)) {
+        // Bold, italic and underline belong to the note. Anywhere else the browser would take them:
+        // Firefox opens its bookmarks sidebar on Ctrl+B, which jolts the page sideways.
+        event.preventDefault()
+      } else if (event.key === '/' && !event.shiftKey && !event.altKey) {
         event.preventDefault()
         setShortcutsOpen((open) => !open)
       } else if (event.altKey && !event.shiftKey && event.code === 'KeyN') {
@@ -415,7 +438,9 @@ export default function App() {
     <div className={cx('app', sidebarOpen && 'sidebar-open')}>
       <Sidebar
         lib={lib}
-        currentId={current?.id ?? null}
+        currentId={keyFactsFolder ? null : (current?.id ?? null)}
+        keyFactsId={keyFactsFolder?.id ?? null}
+        onKeyFacts={openKeyFacts}
         collapsed={collapsed}
         sort={sort}
         theme={theme}
@@ -449,7 +474,9 @@ export default function App() {
       />
       {sidebarOpen && <div className="scrim" onClick={() => setSidebarOpen(false)} />}
 
-      {current ? (
+      {keyFactsFolder ? (
+        <KeyFactsView folder={keyFactsFolder} lib={lib} onToggleSidebar={toggleSidebar} onOpenFact={openFact} />
+      ) : current ? (
         <NoteView
           key={`${current.id}:${epoch}`}
           note={current}
@@ -462,6 +489,8 @@ export default function App() {
           onOpen={openNote}
           onSaveAsTemplate={saveAsTemplate}
           notify={notify}
+          revealFact={revealFact?.noteId === current.id ? revealFact.index : null}
+          onRevealed={factRevealed}
         />
       ) : (
         <div className="main">
