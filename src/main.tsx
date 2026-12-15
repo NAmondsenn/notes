@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import { AccountContext, boot } from './lib/account'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { Front } from './components/Front'
 import './fonts.css'
 import './styles.css'
 import { recoverPages } from './editor/pagesRecovery'
@@ -36,8 +37,12 @@ async function start() {
   const b = await boot(location.search)
   const root = createRoot(document.getElementById('root')!)
   if (b.kind === 'front') {
-    // The sign-in page replaces this.
-    root.render(<p>Signed out.</p>)
+    // No error boundary: its "your notes are saved on this device" would be untrue for a visitor.
+    root.render(
+      <StrictMode>
+        <Front boot={b} />
+      </StrictMode>,
+    )
     return
   }
   root.render(

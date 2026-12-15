@@ -3850,3 +3850,149 @@ kbd {
     background: none;
   }
 }
+
+/* ---------- Front page (signed out) ---------- */
+
+.front {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 40px 16px 56px;
+  min-height: 100%;
+}
+
+.front-head h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.front-sub {
+  margin: 4px 0 20px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.front-notice {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.front-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+  margin-bottom: 28px;
+  background: var(--bar);
+  border-radius: 14px;
+  box-shadow: var(--shadow-page);
+}
+
+.front-btn {
+  height: 40px;
+  width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
+.front-fine {
+  margin: 4px 0 0;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.front-wait {
+  margin: 0;
+  color: var(--ink-2);
+  line-height: 1.55;
+}
+
+.preview-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.preview-stats.is-two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.preview-stat {
+  padding: 12px 14px;
+  background: var(--bar);
+  border-radius: 12px;
+  box-shadow: var(--shadow-page);
+  min-width: 0;
+}
+
+.preview-stat dt {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.preview-stat dd {
+  margin: 2px 0 0;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-h {
+  margin: 24px 0 10px;
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--ink-2);
+}
+
+.preview-chart {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+  padding: 14px 12px 10px;
+  background: var(--bar);
+  border-radius: 12px;
+  box-shadow: var(--shadow-page);
+}
+
+.preview-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.preview-count {
+  font-size: 11px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-track {
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  height: 110px;
+}
+
+.preview-bar {
+  width: 100%;
+  border-radius: 4px 4px 2px 2px;
+  background: var(--accent);
+}
+
+.preview-week {
+  font-size: 10.5px;
+  line-height: 1.2;
+  text-align: center;
+  color: var(--ink-3);
+}
