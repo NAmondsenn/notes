@@ -7,7 +7,8 @@
  * (version 18 or newer) and stores everything as plain files under NOTES_DATA.
  *
  * Settings (environment variables):
- *   NOTES_PASSWORD  required; the password devices use to sign in
+ *   TIDAL_ADMIN_ACCOUNT_ID  required; the admin's Tidal account id (a lowercase UUID). On the first start the old single store in NOTES_DATA is copied into accounts/<this id>/
+ *   NOTES_PASSWORD  required for now; the password devices use to sign in
  *   NOTES_DATA      where notes are stored      (default: ../data)
  *   NOTES_DIST      the built app to serve      (default: ../dist)
  *   PORT            port to listen on           (default: 8787)
@@ -17,6 +18,8 @@
  *   FLASHCARDS_URL  GetFlashed's address, e.g. http://127.0.0.1:3005 (optional); with TIDAL_SYNC_KEY, notes can be summarised, and each summary is kept as a file in NOTES_DATA/summaries
  *   FLASHCARDS_TIMEOUT_MS  how long to wait for a summary (default: 100000, a little over GetFlashed's own 90 seconds)
  *   FLASHCARDS_UPLOAD_TIMEOUT_MS  how long the browser has to send its summary request (default: 60000)
+ *   NOTES_PICTURE_LIMIT_BYTES     one account's pictures (default: 1 GiB)
+ *   TIDAL_PUBLIC_URL, TIDAL_APP_KEY, SUMMARY_KEY  read and checked now; used from the sign-in work onwards
  */
 import http from 'node:http'
 import https from 'node:https'
@@ -24,21 +27,28 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { fileURLToPath } from 'node:url'
 import { SECURITY_HEADERS, send, readJson, readBytes, addressOf } from './http.mjs'
 import { openStore, writeAtomic, sha } from './store.mjs'
+import { readConfig } from './config.mjs'
+import { copyOldStore, MigrationError } from './migrate.mjs'
 
-const HERE = path.dirname(fileURLToPath(import.meta.url))
-const DIST = path.resolve(process.env.NOTES_DIST ?? path.join(HERE, '..', 'dist'))
-const DATA = path.resolve(process.env.NOTES_DATA ?? path.join(HERE, '..', 'data'))
-const PORT = Number(process.env.PORT ?? 8787)
-const HOST = process.env.HOST ?? '0.0.0.0'
+let config
+try {
+  config = readConfig(process.env)
+} catch (err) {
+  console.error(err.message)
+  process.exit(1)
+}
+const DIST = config.distDir
+const DATA = config.dataDir
+const PORT = config.port
+const HOST = config.host
 const PASSWORD = process.env.NOTES_PASSWORD ?? ''
-const TIDAL_URL = (process.env.TIDAL_URL ?? '').replace(/\/+$/, '')
+const TIDAL_URL = config.tidalUrl
 const TIDAL_SYNC_KEY = process.env.TIDAL_SYNC_KEY ?? ''
-const FLASHCARDS_URL = (process.env.FLASHCARDS_URL ?? '').replace(/\/+$/, '')
-const SUMMARY_TIMEOUT = Number(process.env.FLASHCARDS_TIMEOUT_MS) || 100_000
-const SUMMARY_UPLOAD_TIMEOUT = Number(process.env.FLASHCARDS_UPLOAD_TIMEOUT_MS) || 60_000
+const FLASHCARDS_URL = config.flashcardsUrl
+const SUMMARY_TIMEOUT = config.summaryTimeoutMs
+const SUMMARY_UPLOAD_TIMEOUT = config.summaryUploadTimeoutMs
 
 if (PASSWORD.length < 8) {
   console.error('Set NOTES_PASSWORD to a password of at least 8 characters before starting the server.')
@@ -96,7 +106,24 @@ const CONTENT_TYPES = {
 /* ---------- Storage ---------- */
 
 // The notes live in a store (see store.mjs). The password and the signed-in devices are kept in its meta.json.
-const store = await openStore(DATA, { onNotebookChange: () => scheduleTidal(1000) })
+// First start: the old single store is copied into the admin's folder and checked before anything opens it.
+// NOTES_TEST_BREAK_COPY is for the tests only: it makes the copy differ so that the refusal can be seen.
+const breakCopy = process.env.NOTES_TEST_BREAK_COPY === '1' ? (dir) => fs.appendFileSync(path.join(dir, 'meta.json'), ' ') : undefined
+try {
+  const copy = await copyOldStore(DATA, config.adminId, { afterCopy: breakCopy })
+  if (copy.copied) {
+    console.log(
+      `Copied the old notes into the admin's account: ${copy.records} records, ${Math.floor(copy.assets / 2)} pictures, ${copy.summaries} summaries.`,
+    )
+  }
+} catch (err) {
+  if (!(err instanceof MigrationError)) throw err
+  console.error(`The copy of the old notes did not match (${err.message}). Nothing was changed; the server will not start.`)
+  process.exit(1)
+}
+// Until the accounts work lands the server still has one store: the admin's.
+const STORE_DIR = path.join(DATA, 'accounts', config.adminId)
+const store = await openStore(STORE_DIR, { onNotebookChange: () => scheduleTidal(1000) })
 const meta = store.meta
 let tokens = new Set()
 
@@ -703,7 +730,7 @@ await openPassword()
 
 server.listen(PORT, HOST, () => {
   console.log(`Notes is running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`)
-  console.log(`Notes are stored in ${DATA} (${store.index.size} records)`)
+  console.log(`Notes are stored in ${STORE_DIR} (${store.index.size} records)`)
   if (!fs.existsSync(path.join(DIST, 'index.html'))) {
     console.warn(`No built app found in ${DIST}. Run "npm run build" first.`)
   }

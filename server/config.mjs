@@ -1,0 +1,52 @@
+/**
+ * The server's settings, read once at start-up from the environment (see the list at the top of server.mjs).
+ * A bad setting throws an Error whose message is one line the person running the server can act on.
+ */
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+
+/** A Tidal account id: a lowercase UUID. Checked before an id is ever used as a folder name. */
+export const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+const MIN_KEY = 32
+const trimSlashes = (url) => (url ?? '').replace(/\/+$/, '')
+
+/** A key that is set must be long enough to be a key; an unset one is the feature being off. */
+function keyFrom(env, name) {
+  const value = env[name] ?? ''
+  if (value && value.length < MIN_KEY) throw new Error(`${name} must be at least ${MIN_KEY} characters.`)
+  return value
+}
+
+/** A whole number above zero, or the default when the setting is not given. */
+function positiveInteger(env, name, fallback) {
+  const raw = env[name]
+  if (raw === undefined || raw === '') return fallback
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${name} must be a whole number above zero.`)
+  return value
+}
+
+export function readConfig(env) {
+  const adminId = env.TIDAL_ADMIN_ACCOUNT_ID ?? ''
+  if (!adminId) throw new Error("Set TIDAL_ADMIN_ACCOUNT_ID to the admin's Tidal account id before starting the server.")
+  if (!ACCOUNT_ID.test(adminId)) throw new Error('TIDAL_ADMIN_ACCOUNT_ID must be a lowercase UUID.')
+  return {
+    dataDir: path.resolve(env.NOTES_DATA ?? path.join(HERE, '..', 'data')),
+    distDir: path.resolve(env.NOTES_DIST ?? path.join(HERE, '..', 'dist')),
+    port: Number(env.PORT ?? 8787),
+    host: env.HOST ?? '0.0.0.0',
+    tidalUrl: trimSlashes(env.TIDAL_URL),
+    tidalPublicUrl: trimSlashes(env.TIDAL_PUBLIC_URL),
+    appKey: keyFrom(env, 'TIDAL_APP_KEY'),
+    adminId,
+    summaryKey: keyFrom(env, 'SUMMARY_KEY'),
+    flashcardsUrl: trimSlashes(env.FLASHCARDS_URL),
+    summaryTimeoutMs: Number(env.FLASHCARDS_TIMEOUT_MS) || 100_000,
+    summaryUploadTimeoutMs: Number(env.FLASHCARDS_UPLOAD_TIMEOUT_MS) || 60_000,
+    // One account's pictures, in bytes. A setting so that tests can use a small limit.
+    pictureLimitBytes: positiveInteger(env, 'NOTES_PICTURE_LIMIT_BYTES', 1024 ** 3),
+  }
+}

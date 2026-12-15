@@ -105,6 +105,7 @@ async function startRig() {
     NOTES_SERVER,
     {
       NOTES_PASSWORD: PASSWORD,
+      TIDAL_ADMIN_ACCOUNT_ID: '3f2c9a10-7b1e-4d55-9c3a-0a1b2c3d4e5f',
       NOTES_DATA: path.join(dir, 'notes'),
       NOTES_DIST: path.join(dir, 'dist'),
       TIDAL_URL: recorder.url,
@@ -375,6 +376,7 @@ async function startNotes(env = {}) {
     env: {
       ...process.env,
       NOTES_PASSWORD: PASSWORD,
+      TIDAL_ADMIN_ACCOUNT_ID: '3f2c9a10-7b1e-4d55-9c3a-0a1b2c3d4e5f',
       NOTES_DATA: path.join(dir, 'notes'),
       NOTES_DIST: path.join(dir, 'dist'),
       TIDAL_SYNC_KEY: SYNC_KEY,
@@ -443,7 +445,7 @@ async function startNotes(env = {}) {
     post,
     get,
     sync,
-    summaries: path.join(dir, 'notes', 'summaries'),
+    summaries: path.join(dir, 'notes', 'accounts', '3f2c9a10-7b1e-4d55-9c3a-0a1b2c3d4e5f', 'summaries'),
     rss,
     pid: child.pid,
     output: () => output,
