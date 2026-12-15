@@ -18,6 +18,8 @@ Environment=PORT=8787
 ExecStart=/usr/bin/node /opt/notes/server/server.mjs
 Restart=on-failure
 RestartSec=3
+# 78 is a start that needs a person (a bad setting, or an old-notes copy that did not match): no restart loop.
+RestartPreventExitStatus=78
 NoNewPrivileges=yes
 
 [Install]

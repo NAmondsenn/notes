@@ -98,6 +98,31 @@ test('a changed byte in a record or in meta.json is a mismatch too', async () =>
   }
 })
 
+test('a symlink anywhere in the store refuses, and nothing is made', async () => {
+  const where = [
+    ['records', (dir) => path.join(dir, 'records', 'note', 'stray.json')],
+    ['assets', (dir) => path.join(dir, 'assets', 'a'.repeat(40))],
+    ['summaries', (dir) => path.join(dir, 'summaries', 'stray.json')],
+    ['meta.json', null],
+  ]
+  for (const [part, place] of where) {
+    const dir = tempFolder()
+    await makeOldStore(dir, { notes: 3, folders: 1, pictures: 2, summaries: 1 })
+    const outside = path.join(tempFolder(), 'elsewhere.txt')
+    fs.writeFileSync(outside, 'not part of the store')
+    if (place) fs.symlinkSync(outside, place(dir))
+    else {
+      fs.rmSync(path.join(dir, 'meta.json'))
+      fs.symlinkSync(outside, path.join(dir, 'meta.json'))
+    }
+    const before = await fingerprint(dir).catch((err) => err.message)
+    await assert.rejects(copyOldStore(dir, ADMIN), (err) => err instanceof MigrationError && err.message.includes(part))
+    assert.equal(fs.existsSync(path.join(dir, 'accounts')), false)
+    assert.equal(fs.lstatSync(place ? place(dir) : path.join(dir, 'meta.json')).isSymbolicLink(), true)
+    assert.equal(await fingerprint(dir).catch((err) => err.message), before)
+  }
+})
+
 test('a copy cut short is thrown away and made again', async () => {
   const dir = tempFolder()
   await makeOldStore(dir, { notes: 5, folders: 2, pictures: 6, summaries: 1 })
@@ -182,7 +207,7 @@ test('the server refuses to start on a mismatch', async () => {
   const code = await Promise.race([run.exited, new Promise((r) => setTimeout(() => r('timeout'), 20_000))])
   if (code === 'timeout') await run.stop()
   assert.notEqual(code, 'timeout', 'the server should have exited')
-  assert.notEqual(code, 0)
+  assert.equal(code, 78, 'EX_CONFIG, which the service file does not restart')
   assert.match(run.output(), /did not match/)
   assert.doesNotMatch(run.output(), /is running/)
   assert.equal(fs.existsSync(path.join(dir, 'accounts')), false)
@@ -207,4 +232,57 @@ test('the server copies the old notes on a good start and says so', async () => 
   assert.match(run.output(), /Copied the old notes into the admin's account: 7 records, 6 pictures, 1 summaries\./)
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'accounts', ADMIN, 'meta.json'), 'utf8')).id, serverId)
   assert.equal((await fingerprint(dir)).hash, before.hash)
+})
+
+const startOptions = (dir, extra = {}) => ({
+  NOTES_PASSWORD: 'test-password-1',
+  NOTES_DATA: dir,
+  NOTES_DIST: path.join(dir, 'no-dist'),
+  TIDAL_ADMIN_ACCOUNT_ID: ADMIN,
+  HOST: '127.0.0.1',
+  ...extra,
+})
+const exitOf = async (run) => {
+  const code = await Promise.race([run.exited, new Promise((r) => setTimeout(() => r('timeout'), 20_000))])
+  if (code === 'timeout') await run.stop()
+  return code
+}
+
+test('the server refuses to start on a symlink in the old store, and exits 78', async () => {
+  const dir = tempFolder()
+  await makeOldStore(dir, { notes: 3, folders: 1, pictures: 2, summaries: 0 })
+  fs.symlinkSync(path.join(dir, 'meta.json'), path.join(dir, 'records', 'note', 'link.json'))
+  const before = fs.readdirSync(path.join(dir, 'records', 'note')).length
+  const run = startNotesRaw(startOptions(dir, { PORT: String(await freePort()) }))
+  assert.equal(await exitOf(run), 78)
+  assert.match(run.output(), /did not match/)
+  assert.match(run.output(), /records\/note\/link\.json/)
+  assert.equal(fs.existsSync(path.join(dir, 'accounts')), false)
+  assert.equal(fs.readdirSync(path.join(dir, 'records', 'note')).length, before)
+})
+
+test('a copy that fails for another reason says so in one line, leaves the originals, and exits 78', async (t) => {
+  if (process.getuid?.() === 0) return t.skip('root can read a file with no permissions')
+  const dir = tempFolder()
+  const { pictureIds } = await makeOldStore(dir, { notes: 3, folders: 1, pictures: 3, summaries: 0 })
+  const locked = path.join(dir, 'assets', pictureIds[0])
+  fs.chmodSync(locked, 0o000)
+  t.after(() => fs.chmodSync(locked, 0o600))
+  const run = startNotesRaw(startOptions(dir, { PORT: String(await freePort()) }))
+  assert.equal(await exitOf(run), 78)
+  const lines = run.output().trim().split('\n')
+  assert.equal(lines.length, 1, 'no stack trace')
+  assert.match(lines[0], /could not be copied \(EACCES\)\. The originals were not touched/)
+  assert.equal(fs.existsSync(path.join(dir, 'accounts')), false)
+})
+
+test('a missing admin id exits 78 too, and the service file does not restart on 78', async () => {
+  const dir = tempFolder()
+  const options = startOptions(dir, { PORT: String(await freePort()) })
+  delete options.TIDAL_ADMIN_ACCOUNT_ID
+  const run = startNotesRaw({ ...options, TIDAL_ADMIN_ACCOUNT_ID: '' })
+  assert.equal(await exitOf(run), 78)
+  assert.match(run.output(), /TIDAL_ADMIN_ACCOUNT_ID/)
+  const unit = fs.readFileSync(new URL('../deploy/notes.service', import.meta.url), 'utf8')
+  assert.match(unit, /^RestartPreventExitStatus=78$/m)
 })

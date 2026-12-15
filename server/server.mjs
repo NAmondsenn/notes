@@ -32,12 +32,16 @@ import { openStore, writeAtomic, sha } from './store.mjs'
 import { readConfig } from './config.mjs'
 import { copyOldStore, MigrationError } from './migrate.mjs'
 
+// A start that cannot work until someone changes something exits with 78 (EX_CONFIG), and the service file tells
+// systemd not to restart on it: a retry every few seconds would only redo the same copy.
+const EX_CONFIG = 78
+
 let config
 try {
   config = readConfig(process.env)
 } catch (err) {
   console.error(err.message)
-  process.exit(1)
+  process.exit(EX_CONFIG)
 }
 const DIST = config.distDir
 const DATA = config.dataDir
@@ -52,7 +56,7 @@ const SUMMARY_UPLOAD_TIMEOUT = config.summaryUploadTimeoutMs
 
 if (PASSWORD.length < 8) {
   console.error('Set NOTES_PASSWORD to a password of at least 8 characters before starting the server.')
-  process.exit(1)
+  process.exit(EX_CONFIG)
 }
 
 const MAX_BODY = 32 * 1024 * 1024
@@ -117,9 +121,13 @@ try {
     )
   }
 } catch (err) {
-  if (!(err instanceof MigrationError)) throw err
-  console.error(`The copy of the old notes did not match (${err.message}). Nothing was changed; the server will not start.`)
-  process.exit(1)
+  // Whatever went wrong, the originals were only read.
+  if (err instanceof MigrationError) {
+    console.error(`The copy of the old notes did not match (${err.message}). Nothing was changed; the server will not start.`)
+  } else {
+    console.error(`The old notes could not be copied (${err.code ?? err.message}). The originals were not touched; the server will not start.`)
+  }
+  process.exit(EX_CONFIG)
 }
 // Until the accounts work lands the server still has one store: the admin's.
 const STORE_DIR = path.join(DATA, 'accounts', config.adminId)

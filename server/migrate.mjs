@@ -27,6 +27,15 @@ function sha256File(file) {
   })
 }
 
+/**
+ * A symlink, pipe or socket inside the store would be neither copied nor counted, so the check would pass on an
+ * incomplete copy. It stops the start instead. Nothing is followed.
+ */
+function refuseOdd(base, full) {
+  const relative = path.relative(base, full).split(path.sep).join('/')
+  return new MigrationError(`${relative.split('/')[0]} holds something that is not a file or a folder: ${relative}`)
+}
+
 /** Every regular file under `dir`, as paths relative to `base`, with `/` as the separator. */
 async function filesUnder(base, dir) {
   const found = []
@@ -41,6 +50,7 @@ async function filesUnder(base, dir) {
     const full = path.join(dir, entry.name)
     if (entry.isDirectory()) found.push(...(await filesUnder(base, full)))
     else if (entry.isFile()) found.push(path.relative(base, full).split(path.sep).join('/'))
+    else throw refuseOdd(base, full)
   }
   return found
 }
@@ -49,11 +59,9 @@ async function filesUnder(base, dir) {
 async function measure(dir) {
   const parts = {}
   for (const part of PARTS) {
-    const files = DIRECTORIES.includes(part)
-      ? await filesUnder(dir, path.join(dir, part))
-      : (await fsp.stat(path.join(dir, part)).catch(() => null))?.isFile()
-        ? [part]
-        : []
+    const stat = await fsp.lstat(path.join(dir, part)).catch(() => null)
+    if (stat && !stat.isFile() && !stat.isDirectory()) throw refuseOdd(dir, path.join(dir, part))
+    const files = DIRECTORIES.includes(part) ? await filesUnder(dir, path.join(dir, part)) : stat ? [part] : []
     files.sort()
     const lines = []
     let bytes = 0
@@ -111,13 +119,14 @@ async function copyFlushed(from, to) {
   await syncPath(to)
 }
 
-async function copyTree(from, to) {
+async function copyTree(base, from, to) {
   await fsp.mkdir(to, { recursive: true, mode: 0o700 })
   for (const entry of await fsp.readdir(from, { withFileTypes: true })) {
     const source = path.join(from, entry.name)
     const target = path.join(to, entry.name)
-    if (entry.isDirectory()) await copyTree(source, target)
+    if (entry.isDirectory()) await copyTree(base, source, target)
     else if (entry.isFile()) await copyFlushed(source, target)
+    else throw refuseOdd(base, source)
   }
   await syncPath(to)
 }
@@ -148,8 +157,9 @@ export async function copyOldStore(dataDir, adminId, { afterCopy } = {}) {
   await fsp.mkdir(target, { recursive: true, mode: 0o700 })
   for (const part of PARTS) {
     const source = path.join(dataDir, part)
-    const stat = await fsp.stat(source).catch(() => null)
-    if (stat?.isDirectory()) await copyTree(source, path.join(target, part))
+    const stat = await fsp.lstat(source).catch(() => null)
+    if (stat && !stat.isFile() && !stat.isDirectory()) throw refuseOdd(dataDir, source)
+    if (stat?.isDirectory()) await copyTree(dataDir, source, path.join(target, part))
     else if (stat?.isFile()) await copyFlushed(source, path.join(target, part))
   }
   await syncPath(target)
