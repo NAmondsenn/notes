@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { Account } from './account'
 import type { Notebook, NoteMeta } from './types'
 
-type Mods = { account: typeof import('./account'); db: typeof import('./db'); assets: typeof import('./assets') }
+type Mods = { account: typeof import('./account'); db: typeof import('./db'); assets: typeof import('./assets'); sync: typeof import('./sync') }
 let m: Mods
 
 const T = 1_700_000_000_000
@@ -18,7 +18,7 @@ const note = (id: string, notebookId: string): NoteMeta => ({ id, notebookId, ti
 
 async function load() {
   vi.resetModules()
-  m = { account: await import('./account'), db: await import('./db'), assets: await import('./assets') }
+  m = { account: await import('./account'), db: await import('./db'), assets: await import('./assets'), sync: await import('./sync') }
 }
 
 /** Reads what a database holds without going through the app's own handle. */
@@ -81,19 +81,57 @@ describe('which database an account opens', () => {
     expect((await listed()).filter((n) => n.includes(ADMIN.id))).toHaveLength(0)
   })
 
-  test('adopting takes the token out of the old sync state and moves the summaries under his id', async () => {
+  test('adopting moves the sync position and the summaries under his id and leaves no old keys behind', async () => {
     await legacyDevice()
     localStorage.setItem('folio.summary.n1', '{"a":1}')
     localStorage.setItem('folio.summary', 'true') // the panel's open state
+    localStorage.setItem('folio.seeded', '1')
     await m.account.chooseDatabases(ADMIN)
-    const old = JSON.parse(localStorage.getItem('folio.sync')!) as Record<string, unknown>
-    expect('token' in old).toBe(false)
-    expect(old.server).toBe('S1')
-    expect(old.seq).toBe(40)
-    expect(old.device).toBe('dev1')
+    // The old position would outlive the database it describes, so it goes once copied.
+    expect(localStorage.getItem('folio.sync')).toBeNull()
+    expect(localStorage.getItem('folio.assets.wanted')).toBeNull()
+    expect(localStorage.getItem('folio.seeded')).toBeNull()
+    expect(localStorage.getItem(`folio.seeded.${ADMIN.id}`)).toBe('1')
+    const kept = JSON.parse(localStorage.getItem(`folio.sync.${ADMIN.id}`)!) as Record<string, unknown>
+    expect(kept.server).toBe('S1')
+    expect(kept.seq).toBe(40)
+    expect(kept.device).toBe('dev1')
+    expect('token' in kept).toBe(false)
     expect(localStorage.getItem('folio.summary.n1')).toBeNull()
     expect(localStorage.getItem(`folio.summary.${ADMIN.id}.n1`)).toBe('{"a":1}')
     expect(localStorage.getItem('folio.summary')).toBe('true')
+  })
+
+  test('a sync state alone is never adopted: with no old database, nothing moves', async () => {
+    localStorage.setItem('folio.sync', JSON.stringify({ available: true, device: 'dev1', server: 'S1', seq: 40 }))
+    const names = await m.account.chooseDatabases(ADMIN)
+    expect(names.notes).toBe('folio:' + ADMIN.id)
+    expect(localStorage.getItem('folio.adopted')).toBeNull()
+    expect(localStorage.getItem(`folio.sync.${ADMIN.id}`)).toBeNull()
+    // And it never created the old database by looking.
+    expect(await listed()).not.toContain('folio')
+  })
+
+  test('an old database with nothing in it is not adopted either', async () => {
+    m.account.setDatabases(m.account.LEGACY)
+    await m.db.store.loadAll()
+    await m.db.store.close()
+    await load()
+    expect(await listed()).toContain('folio')
+    const names = await m.account.chooseDatabases(ADMIN)
+    expect(names.notes).toBe('folio:' + ADMIN.id)
+    expect(localStorage.getItem('folio.adopted')).toBeNull()
+  })
+
+  test('a browser that cannot list databases still adopts one that has notes, and only that one', async () => {
+    await legacyDevice()
+    ;(indexedDB as { databases?: unknown }).databases = undefined
+    expect((await m.account.chooseDatabases(ADMIN)).notes).toBe('folio')
+    localStorage.clear()
+    globalThis.indexedDB = new IDBFactory()
+    ;(indexedDB as { databases?: unknown }).databases = undefined
+    await load()
+    expect((await m.account.chooseDatabases(ADMIN)).notes).toBe('folio:' + ADMIN.id)
   })
 
   test('another account on that device never opens the old database', async () => {
@@ -157,6 +195,18 @@ describe('a sign-out the person did not make', () => {
     expect(localStorage.getItem(`folio.summary.${SAM.id}.n1`)).toBe('{}')
   })
 
+  test('typing still in an editor is written out and counted before the database is kept', async () => {
+    m.account.setDatabases(await m.account.chooseDatabases(SAM), SAM.id)
+    // The editor holds one note's last keystrokes until it is told to write them.
+    m.sync.registerEditorFlush(async () => {
+      await m.db.store.putNotebook(book('typed'))
+    })
+    const said = await m.account.signedOutElsewhere(SAM)
+    expect(said).toContain('1 change on this device')
+    expect(m.account.keptChanges()[0].count).toBe(1)
+    expect(await listed()).toContain('folio:' + SAM.id)
+  })
+
   test('one change is worded in the singular', async () => {
     await unsentFor(SAM, 1)
     expect(await m.account.signedOutElsewhere(SAM)).toBe(
@@ -190,6 +240,28 @@ describe('a sign-out the person did not make', () => {
     await m.db.store.close()
     await m.assets.assets.close()
     expect(await m.account.signedOutElsewhere(SAM)).toContain('1 change on this device hasn\'t reached')
+  })
+})
+
+describe('asking who is signed in', () => {
+  test('a server that never answers is given up on after 10 seconds, as offline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fetchMock.mockImplementation(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))),
+      )
+      const answer = m.account.fetchMe()
+      await vi.advanceTimersByTimeAsync(9_999)
+      let settled = false
+      void answer.then(() => (settled = true))
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await answer).toBe('offline')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

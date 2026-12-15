@@ -159,7 +159,7 @@ Open the hostname on each device, choose *Sign in with Tidal*, and install the a
 
 The sidebar shows the sync state. Settings shows who is signed in, a link to your Tidal account, and *Sign out*.
 
-**Signing out** first sends any changes this device hasn't sent. If some can't be sent (you are offline, say), it asks "N changes haven't reached the server. Sign out anyway?"; answering no changes nothing. Answering yes ends the session and deletes this account's notes from this device's browser (the server still has what it was sent, and other accounts on the device are not touched).
+**Signing out** first sends any changes this device hasn't sent. If some can't be sent (you are offline, say), it asks "N changes haven't reached the server. Sign out anyway?"; answering no changes nothing. Answering yes ends the session and deletes this account's notes from this device's browser (the server still has what it was sent, and other accounts on the device are not touched). Other tabs of the same account are asked first to write out what they are typing, finish syncing and close their copy of the database, so the count includes them; a tab that doesn't answer within 2 seconds is not waited for, and if one was there but didn't finish, the question says another tab is open.
 
 **A sign-out you didn't ask for** (Tidal ended your access, the session ran out, or someone signed in as another account in the same browser) keeps this device's copy when it holds unsent changes, and says so on the front page: "You were signed out. N changes on this device haven't reached the server yet; sign in again as <name> to send them." They are sent the next time that same account signs in on the device. Another account that signs in meanwhile gets its own copy and never opens it. With nothing unsent, the copy is deleted as at a normal sign-out.
 
@@ -256,6 +256,10 @@ NOTES_DATA/
 The folder name is the account's Tidal id (a UUID, checked before it is ever used as a name). Pictures are per account, so one account's picture never matches another's.
 
 **First start after upgrading.** If `NOTES_DATA/records` exists (the single store from before accounts) and `accounts/` does not, the whole store is copied into `accounts/<admin id>/`, keeping `meta.json` so existing devices' sync positions stay valid. It is copied into `accounts.partial/` first and renamed only after a check of records, pictures, summaries and bytes. A copy cut short is thrown away and made again, and on any mismatch the server refuses to start (exit 78). The originals are never moved, changed or deleted, so the old version can go back to them. The log says `Copied the old notes into the admin's account` when it has run.
+
+**Switching over.** Stop the old server before the first start of the new one: the copy happens at that start, and anything written to the old server afterwards would not be in it. After the switch, his devices may show the old page's password prompt once, on its first 401 from the new server; press *Not now*. The service worker then updates the page and reloads it, and the admin's first sign-in adopts what the device already holds.
+
+**Going back to the old Notes.** After the switch, new edits exist only in `accounts/<admin id>/`, and devices that adopted the old database hold them as they were sent. To go back: stop the new Notes, copy `accounts/<admin id>/records`, `assets`, `summaries`, `index.jsonl` and `meta.json` back over the originals in `NOTES_DATA`, then start the old version. The server id is the same and its counter carries on, so devices carry on from where they were with nothing downloaded again. Copy back before starting the old one: started first, it would go on with the old files and the newer edits would be left behind in `accounts/`.
 
 Clearing a browser's site data removes the notes stored in that browser. After signing in again they come back from the server; keep a recent backup if you rely on a device alone.
 

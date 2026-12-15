@@ -7,7 +7,7 @@ import { Sidebar } from './components/Sidebar'
 import { Switcher } from './components/Switcher'
 import { TidalPill } from './components/TidalPill'
 import { NoteView } from './editor/NoteView'
-import { signedOutElsewhere, signOutHere, type Account } from './lib/account'
+import { signedOutElsewhere, signOutHere, watchSignOuts, type Account } from './lib/account'
 import { applyAccent, DEFAULT_ACCENT } from './lib/accent'
 import { readBackup, store } from './lib/db'
 import { useLibrary, type NewNote } from './lib/library'
@@ -111,6 +111,8 @@ export default function App({ account, tidalUrl }: AppProps) {
     [account],
   )
   useEffect(() => onSyncNotice(notify), [notify])
+  // Another tab signing this account out asks this one to let go of its database first.
+  useEffect(() => watchSignOuts(account.id), [account.id])
 
   // Signing out asks through the usual dialog; closing it any other way counts as no.
   const answer = useRef<((yes: boolean) => void) | null>(null)

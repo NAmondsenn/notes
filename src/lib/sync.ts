@@ -145,7 +145,8 @@ export function clearReplaced(id: string) {
   replaced.delete(id)
 }
 
-async function flushEditors() {
+/** Writes out whatever the open editors are holding. */
+export async function flushEditors() {
   await Promise.all([...editorFlushers].map((fn) => fn().catch(() => {})))
 }
 
@@ -196,16 +197,20 @@ export interface StorageInfo {
  * same account, 'locked' when it is not (listeners are told once), 'offline' when that couldn't be found out.
  */
 type Refusal = 'locked' | 'offline' | 'error'
+
+/** This page counts as signed out: the listeners are told once, and nothing more is sent from here. */
+function tellSignedOut(): 'locked' {
+  if (!toldSignedOut) {
+    toldSignedOut = true
+    signedOutListeners.forEach((fn) => fn())
+  }
+  return 'locked'
+}
+
 async function whoIsSignedIn(): Promise<'same' | Refusal> {
   const me = await fetchMe()
   if (me === 'offline') return 'offline'
-  if (me.account === null || me.account.id !== accountId) {
-    if (!toldSignedOut) {
-      toldSignedOut = true
-      signedOutListeners.forEach((fn) => fn())
-    }
-    return 'locked'
-  }
+  if (me.account === null || me.account.id !== accountId) return tellSignedOut()
   if (me.account.status === 'pending') window.location.reload()
   return 'same'
 }
@@ -236,10 +241,39 @@ function watch(res: Response): Response {
   return res
 }
 
+/**
+ * The server answers 409 account_changed when the cookie now belongs to another account than the one this page is
+ * working for (another tab signed in as someone else). Nothing was read or written there; this page is signed out.
+ */
+async function accountChanged(res: Response): Promise<boolean> {
+  if (res.status !== 409) return false
+  const said = (await res.clone().json().catch(() => null)) as { error?: unknown } | null
+  return said?.error === 'account_changed'
+}
+
+/** Every data request says which account the page is working for, so the server can refuse it if the cookie has moved on. */
+function withAccount(headers?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = {}
+  new Headers(headers).forEach((value, name) => (out[name] = value))
+  out['X-Notes-Account'] = accountId ?? ''
+  return out
+}
+
 /** Calls this server's API as the signed-in account (the session is a cookie); null when there is no server. */
 export async function serverFetch(path: string, init: RequestInit = {}): Promise<Response | null> {
   if (!accountId || !saved.available) return null
-  const res = await fetch(`${API}${path}`, { ...init, redirect: 'manual', cache: 'no-store', credentials: 'same-origin' })
+  const res = await fetch(`${API}${path}`, {
+    ...init,
+    headers: withAccount(init.headers),
+    redirect: 'manual',
+    cache: 'no-store',
+    credentials: 'same-origin',
+  })
+  if (await accountChanged(res)) {
+    tellSignedOut()
+    setState('locked')
+    return res
+  }
   return watch(res)
 }
 
@@ -247,7 +281,12 @@ export async function serverFetch(path: string, init: RequestInit = {}): Promise
 export async function fetchStorage(): Promise<StorageInfo | null> {
   if (!accountId || !saved.available) return null
   try {
-    const res = await fetch(`${API}/storage`, { redirect: 'manual', cache: 'no-store', credentials: 'same-origin' })
+    const res = await fetch(`${API}/storage`, { headers: withAccount(), redirect: 'manual', cache: 'no-store', credentials: 'same-origin' })
+    if (await accountChanged(res)) {
+      tellSignedOut()
+      setState('locked')
+      return null
+    }
     watch(res)
     if (!res.ok) return null
     const b = (await res.json()) as Partial<StorageInfo>
@@ -272,11 +311,14 @@ let toldNoSpace = false
 async function assetRequest(method: string, id: string, body?: BodyInit, type?: string): Promise<Response | Outcome> {
   let res: Response
   try {
+    // Never from the browser's cache: a picture is named by its contents, so on a shared device another account
+    // could otherwise be handed this one's bytes by name.
     res = await fetch(`${API}/asset/${id}`, {
       method,
       redirect: 'manual',
+      cache: 'no-store',
       credentials: 'same-origin',
-      headers: type ? { 'Content-Type': type } : undefined,
+      headers: withAccount(type ? { 'Content-Type': type } : undefined),
       body,
     })
   } catch {
@@ -285,6 +327,7 @@ async function assetRequest(method: string, id: string, body?: BodyInit, type?: 
   // Nothing redirects the API now: a redirect is something odd on the way, so it counts as not reaching the server.
   if (res.type === 'opaqueredirect') return 'offline'
   if (res.status === 401 || res.status === 403) return checkSignedIn()
+  if (await accountChanged(res)) return tellSignedOut()
   if (method === 'PUT' && res.status === 507 && !toldNoSpace) {
     // The account is over its picture limit: say so once, and the picture stays here.
     toldNoSpace = true
@@ -420,7 +463,7 @@ async function run(): Promise<void> {
         method: 'POST',
         redirect: 'manual',
         credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withAccount({ 'Content-Type': 'application/json' }),
         body,
       })
     } catch {
@@ -433,6 +476,11 @@ async function run(): Promise<void> {
     }
     if (res.status === 401 || res.status === 403) {
       setState(await checkSignedIn())
+      break
+    }
+    if (await accountChanged(res)) {
+      // Nothing was read or written on the server; this page's database stays as it is, and the page counts as signed out.
+      setState(tellSignedOut())
       break
     }
     if (res.status === 409) {
@@ -515,6 +563,15 @@ export async function syncBeforeSignOut(): Promise<void> {
   await flushEditors()
   await whenIdle()
   await syncNow()
+}
+
+/**
+ * Stops syncing from this page without signing anyone out: another tab is signing this account out and has asked this
+ * one to let go of its databases. The page shows as signed out until it is told how that ended and reloads.
+ */
+export function pauseSync(): void {
+  window.clearTimeout(timer)
+  setState('locked')
 }
 
 /** Something changed on this device: sync shortly, once typing pauses. */

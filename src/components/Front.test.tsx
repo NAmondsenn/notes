@@ -160,6 +160,39 @@ describe('the waiting card', () => {
     expect(reload).not.toHaveBeenCalled()
   })
 
+  test('declined, or signed out, starts the page over too, not only approved', async () => {
+    for (const answer of [
+      { account: { ...waiting().account, status: 'declined' }, tidalUrl: '' },
+      { account: null, tidalUrl: '' },
+    ]) {
+      reload.mockReset()
+      fetchMe.mockReset().mockResolvedValue(answer)
+      await show(waiting())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      expect(reload).toHaveBeenCalledTimes(1)
+      for (const root of roots.splice(0)) await act(async () => root.unmount())
+      container.remove()
+    }
+  })
+
+  test('a check still running is not stacked on by the next tick', async () => {
+    let finish: (v: unknown) => void = () => {}
+    fetchMe.mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+    await show(waiting())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000 * 3)
+    })
+    expect(fetchMe).toHaveBeenCalledTimes(1)
+    await act(async () => finish({ account: waiting().account, tidalUrl: '' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    expect(fetchMe).toHaveBeenCalledTimes(2)
+    expect(reload).not.toHaveBeenCalled()
+  })
+
   test('the signed-out card does not poll', async () => {
     await show(out)
     await act(async () => {

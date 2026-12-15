@@ -23,16 +23,27 @@ export function SignInCard({ google }: { google: boolean }) {
 
 const CHECK_EVERY = 30_000
 
-/** Worded as Tidal's own waiting card; checks every 30 seconds and opens the app once the account is approved. */
+/**
+ * Worded as Tidal's own waiting card; checks every 30 seconds. The page starts over as soon as the answer is anything
+ * but "still waiting": approved opens the app, declined or signed out shows the sign-in card.
+ */
 export function WaitingCard({ name }: { name: string }) {
   useEffect(() => {
     let live = true
+    // A slow answer is not stacked on by the next check.
+    let asking = false
     const timer = window.setInterval(async () => {
-      const me = await fetchMe()
-      if (live && me !== 'offline' && me.account?.status === 'approved') {
-        live = false
-        window.clearInterval(timer)
-        window.location.reload()
+      if (asking) return
+      asking = true
+      try {
+        const me = await fetchMe()
+        if (live && me !== 'offline' && me.account?.status !== 'pending') {
+          live = false
+          window.clearInterval(timer)
+          window.location.reload()
+        }
+      } finally {
+        asking = false
       }
     }, CHECK_EVERY)
     return () => {

@@ -173,6 +173,108 @@ describe('the cookie changes under an open page', () => {
   })
 })
 
+describe('which account a request is for', () => {
+  const headerOf = (init: RequestInit | undefined, name: string) => new Headers(init?.headers).get(name)
+  const ASSET = 'a'.repeat(40)
+
+  async function putWork() {
+    await m.db.store.putNotebook({ id: 'b', name: 'b', color: '#fff', createdAt: 1, updatedAt: 1 })
+    await m.assets.assets.put({ id: ASSET, type: 'image/png', data: new ArrayBuffer(4), at: 1 }, true)
+  }
+
+  test('every data request names the open account, and pictures are never taken from the browser cache', async () => {
+    await putWork()
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/me')) return json(200, { account: SAM, tidalUrl: 't' })
+      if (String(url).endsWith('/asset/' + ASSET)) return init?.method === 'HEAD' ? json(404, {}) : json(201, { ok: true })
+      return json(200, { id: 'S', seq: 4, more: false, accepted: [], changes: [], total: 10, used: 1 })
+    })
+    stop = m.sync.startSync(SAM)
+    await settle()
+    await m.sync.serverFetch('/tidal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    await m.sync.fetchStorage()
+    const data = (fetchMock.mock.calls as [string, RequestInit | undefined][]).filter(([u]) => /\/api\/(sync|asset|storage|tidal)/.test(String(u)))
+    const routes = new Set(data.map(([u]) => /\/api\/(sync|asset|storage|tidal)/.exec(String(u))![1]))
+    expect([...routes].sort()).toEqual(['asset', 'storage', 'sync', 'tidal'])
+    for (const [url, init] of data) expect(headerOf(init, 'X-Notes-Account'), String(url)).toBe(SAM.id)
+    // A caller's own headers are kept beside it.
+    const tidal = data.find(([u]) => String(u).endsWith('/api/tidal'))!
+    expect(headerOf(tidal[1], 'Content-Type')).toBe('application/json')
+    for (const [, init] of data.filter(([u]) => String(u).includes('/api/asset/'))) expect(init?.cache).toBe('no-store')
+  })
+
+  const refused = () => json(409, { error: 'account_changed' })
+
+  test('a sync answered account_changed stops: signed out here, nothing reset, nothing lost', async () => {
+    await putWork()
+    localStorage.setItem(`folio.sync.${SAM.id}`, JSON.stringify({ available: true, device: 'd', server: 'S', seq: 3 }))
+    const reset = vi.spyOn(m.db.store, 'resetSync')
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/me')) return json(200, { account: SAM, tidalUrl: 't' })
+      if (init?.method === 'HEAD') return json(200, {})
+      return refused()
+    })
+    const signedOut = vi.fn()
+    m.sync.onSignedOut(signedOut)
+    stop = m.sync.startSync(SAM)
+    await settle()
+    expect(signedOut).toHaveBeenCalledTimes(1)
+    expect(reset).not.toHaveBeenCalled()
+    expect(await m.db.store.unsentCount()).toBe(1)
+    const saved = JSON.parse(localStorage.getItem(`folio.sync.${SAM.id}`)!) as Record<string, unknown>
+    expect(saved.server).toBe('S')
+    expect(saved.seq).toBe(3)
+    // No second try: the sync is over until the page starts again.
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/api/sync')).length).toBe(1)
+  })
+
+  test('a picture, the storage count and any other data request answered account_changed count as signed out too', async () => {
+    for (const route of ['asset', 'storage', 'serverFetch']) {
+      vi.resetModules()
+      globalThis.indexedDB = new IDBFactory()
+      localStorage.clear()
+      m = { sync: await import('./sync'), account: await import('./account'), db: await import('./db'), assets: await import('./assets') }
+      m.account.setDatabases({ notes: 'folio:' + SAM.id, assets: 'folio-assets:' + SAM.id }, SAM.id)
+      await putWork()
+      fetchMock.mockReset().mockImplementation(async (url: string, init?: RequestInit) => {
+        const u = String(url)
+        if (u.endsWith('/api/me')) return json(200, { account: SAM, tidalUrl: 't' })
+        if (route === 'asset' && u.includes('/asset/')) return init?.method === 'HEAD' ? refused() : json(201, {})
+        if (route === 'storage' && u.endsWith('/storage')) return refused()
+        if (route === 'serverFetch' && u.endsWith('/tidal')) return refused()
+        return json(200, { id: 'S', seq: 4, more: false, accepted: [], changes: [] })
+      })
+      const signedOut = vi.fn()
+      m.sync.onSignedOut(signedOut)
+      stop = m.sync.startSync(SAM)
+      await settle()
+      if (route === 'storage') expect(await m.sync.fetchStorage()).toBeNull()
+      if (route === 'serverFetch') await m.sync.serverFetch('/tidal')
+      expect(signedOut, route).toHaveBeenCalledTimes(1)
+      expect(await m.db.store.unsentCount(), route).toBe(1)
+      stop()
+      stop = null
+    }
+  })
+
+  test('a 409 that is a reset, not account_changed, still resets as before', async () => {
+    await putWork()
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/me')) return json(200, { account: SAM, tidalUrl: 't' })
+      if (init?.method === 'HEAD') return json(200, {})
+      if (String(url).endsWith('/api/sync') && !String(init?.body).includes('"server":"NEW"')) return json(409, { id: 'NEW' })
+      return json(200, { id: 'NEW', seq: 1, more: false, accepted: [], changes: [] })
+    })
+    const signedOut = vi.fn()
+    m.sync.onSignedOut(signedOut)
+    stop = m.sync.startSync(SAM)
+    await settle()
+    expect(signedOut).not.toHaveBeenCalled()
+    const saved = JSON.parse(localStorage.getItem(`folio.sync.${SAM.id}`)!) as Record<string, unknown>
+    expect(saved.server).toBe('NEW')
+  })
+})
+
 describe('syncing before sign-out', () => {
   test('typing not yet written out is sent, even while a sync is already running', async () => {
     let releaseFirst: (res: Response) => void = () => {}
