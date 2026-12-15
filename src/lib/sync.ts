@@ -481,6 +481,12 @@ async function run(): Promise<void> {
   }
 }
 
+/** Callers waiting for the running sync to finish. */
+const idleWaiters: (() => void)[] = []
+function whenIdle(): Promise<void> {
+  return running ? new Promise((resolve) => idleWaiters.push(resolve)) : Promise.resolve()
+}
+
 export async function syncNow(): Promise<void> {
   if (running) {
     again = true
@@ -497,7 +503,18 @@ export async function syncNow(): Promise<void> {
     setState('error')
   } finally {
     running = false
+    idleWaiters.splice(0).forEach((fn) => fn())
   }
+}
+
+/**
+ * A sync that is certain to include whatever has been typed so far, for sign-out: the open editors are written out
+ * first, and a sync already running (which may have read the outbox before that) is waited for, then one more is made.
+ */
+export async function syncBeforeSignOut(): Promise<void> {
+  await flushEditors()
+  await whenIdle()
+  await syncNow()
 }
 
 /** Something changed on this device: sync shortly, once typing pauses. */

@@ -114,11 +114,12 @@ export default function App({ account, tidalUrl }: AppProps) {
 
   // Signing out asks through the usual dialog; closing it any other way counts as no.
   const answer = useRef<((yes: boolean) => void) | null>(null)
+  const asked = useRef<DialogRequest | null>(null)
   const ask = useCallback(
     (question: string) =>
       new Promise<boolean>((resolve) => {
         answer.current = resolve
-        setDialog({
+        const request: DialogRequest = {
           kind: 'confirm',
           title: 'Sign out?',
           body: question,
@@ -128,10 +129,19 @@ export default function App({ account, tidalUrl }: AppProps) {
             answer.current = null
             resolve(true)
           },
-        })
+        }
+        asked.current = request
+        setDialog(request)
       }),
     [],
   )
+  // Another dialog taking its place counts as no too, so signing out can be tried again.
+  useEffect(() => {
+    if (answer.current && dialog !== asked.current) {
+      answer.current(false)
+      answer.current = null
+    }
+  }, [dialog])
   const closeDialog = useEvent(() => {
     answer.current?.(false)
     answer.current = null

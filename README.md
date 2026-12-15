@@ -77,15 +77,9 @@ runs the app's tests (Vitest, under `src/`). The server has its own tests:
 npm run test:server
 ```
 
-These start the real Notes server on free ports with temporary data. Five of them also start the real Tidal server, so they need its file: `../tidal/server/server.mjs` (the `tidal` repo checked out beside this one), or the path in `TIDAL_SERVER`:
+These start the real Notes server on free ports with temporary data. Tidal is a small fake one (`server/testing/fake-tidal.mjs`) that answers as the real Tidal does for Notes' key, so the suite needs nothing else checked out and runs the same on CT 109 and on GitHub.
 
-```bash
-TIDAL_SERVER=/path/to/tidal/server/server.mjs npm run test:server
-```
-
-Without that file those five are skipped and the rest still run.
-
-GitHub runs `npm test`, `npm run test:server` and `npm run build` (which also type-checks) on every push, from `.github/workflows/checks.yml`. It cannot reach the `tidal` repo, so the five Tidal tests are skipped there; run those on CT 109.
+GitHub runs `npm test`, `npm run test:server` and `npm run build` (which also type-checks) on every push, from `.github/workflows/checks.yml`.
 
 ## Sync between devices
 
@@ -193,15 +187,15 @@ systemctl restart notes
 
 A setting that is wrong stops the server at start with one line in `journalctl -u notes` and exit status 78, which the unit does not retry. The same goes for an old-notes copy that did not match (below) and for sign-in data that can't be opened.
 
-Leave `FLASHCARDS_URL` or `SUMMARY_KEY` out and summaries are simply off, with no error: `/api/summary` answers 404. Without `TIDAL_URL` or `TIDAL_APP_KEY`, nobody can sign in. The server's log says `Notebooks stay in step with Tidal's subjects` on start when the Tidal link is on.
+Leave `FLASHCARDS_URL` or `SUMMARY_KEY` out and summaries are simply off, with no error: `/api/summary` answers 404. Without `TIDAL_URL` or `TIDAL_APP_KEY`, nobody can sign in.
 
 What the links give you:
 
 - **Folders are subjects.** Each top-level folder is a subject in Tidal. For each account, about every 15 seconds (sooner after a change here), the server sends Tidal that account's folders and makes the changes Tidal asks for, so the lists stay in step: a subject made in Tidal appears here as a new folder, a folder made here becomes a subject, and a rename or a new colour on either side reaches the other. Deleting a subject in Tidal removes its folder and subfolders here, and the notes in them go to the Trash. Subfolders never become subjects, and nor does a top-level folder called *Templates*.
-- **The Tidal pill** sits in the bottom-right corner while a note is open whose top-level folder is a subject, or while a timer is running. *Start Tidal* times that subject. While it runs the pill shows the time and the subject, with buttons to pause or resume, end the session, and switch to this note's subject; a session on another subject is ended first, so switching loses no time. Opening the pill shows today's study time against the daily goal, the latest sessions, and an *Open Tidal* link when Tidal has a public address. Typing, clicking or scrolling in Notes tells Tidal you are here, so its auto-pause does not stop a session you are working in. The pill talks to the server's `GET` and `POST /api/tidal`, which pass the request on to Tidal with the shared key.
+- **The Tidal pill** sits in the bottom-right corner while a note is open whose top-level folder is a subject, or while a timer is running. *Start Tidal* times that subject. While it runs the pill shows the time and the subject, with buttons to pause or resume, end the session, and switch to this note's subject; a session on another subject is ended first, so switching loses no time. Opening the pill shows today's study time against the daily goal, the latest sessions, and an *Open Tidal* link when Tidal has a public address. Typing, clicking or scrolling in Notes tells Tidal you are here, so its auto-pause does not stop a session you are working in. The pill talks to the server's `GET` and `POST /api/tidal`, which pass the request on to Tidal with Notes' app key and the signed-in account's grant.
 - **The *Studying?* card.** When the timer isn't running, steady typing, clicking, scrolling or touching in a note makes a small card offer to start the timer for the note's subject, to resume a session you paused by hand, or to pick a subject. *Not now* stops it asking for 30 minutes. It never takes the keyboard focus, and it is switched on and off, and timed, in Tidal's Settings (*Study Question*).
 - **The Flashcards row.** Each top-level folder gets a row that opens its deck in GetFlashed. It needs Tidal's `FLASHCARDS_PUBLIC_URL` as well as GetFlashed's own link to Tidal.
-- **Summaries.** `POST /api/summary` passes a note's summary request to GetFlashed (its `/internal/ai/summary`) with the shared key and returns the answer. Only the admin account may ask. The server takes one at a time (a second request gets 429), at most 10 MB, and never logs the note or the reply. It waits up to `FLASHCARDS_TIMEOUT_MS` for GetFlashed.
+- **Summaries.** `POST /api/summary` passes a note's summary request to GetFlashed (its `/internal/ai/summary`) with `SUMMARY_KEY` and returns the answer. Only the admin account may ask. The server takes one at a time (a second request gets 429), at most 10 MB, and never logs the note or the reply. It waits up to `FLASHCARDS_TIMEOUT_MS` for GetFlashed.
 
 ### Looking after it
 

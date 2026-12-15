@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { Account } from './account'
 import type { Notebook, NoteMeta } from './types'
 
-const sync = vi.hoisted(() => ({ syncNow: vi.fn(async () => {}) }))
+const sync = vi.hoisted(() => ({ syncBeforeSignOut: vi.fn(async () => {}) }))
 vi.mock('./sync', () => sync)
 
 type Mods = { account: typeof import('./account'); db: typeof import('./db') }
@@ -50,7 +50,7 @@ let assign: ReturnType<typeof vi.fn>
 beforeEach(async () => {
   globalThis.indexedDB = new IDBFactory()
   localStorage.clear()
-  sync.syncNow.mockClear()
+  sync.syncBeforeSignOut.mockClear()
   fetchMock = vi.fn(async () => ok())
   vi.stubGlobal('fetch', fetchMock)
   assign = vi.fn()
@@ -76,6 +76,14 @@ async function sent() {
 }
 
 describe('signing out', () => {
+  test("a logout answered by a redirect deletes nothing", async () => {
+    await signedInAs(SAM)
+    fetchMock.mockImplementation(async () => ({ ok: false, status: 0, type: 'opaqueredirect' }) as Response)
+    await expect(m.account.signOutHere(SAM, async () => true)).rejects.toThrow()
+    expect(await listed()).toContain(`folio:${SAM.id}`)
+    expect(assign).not.toHaveBeenCalled()
+  })
+
   test('with nothing unsent it signs out without asking', async () => {
     await signedInAs(SAM)
     await sent()
@@ -84,7 +92,7 @@ describe('signing out', () => {
     expect(await m.account.signOutHere(SAM, ask)).toBe('signed-out')
     expect(ask).not.toHaveBeenCalled()
     expect(logouts()).toBe(1)
-    expect(sync.syncNow).toHaveBeenCalled()
+    expect(sync.syncBeforeSignOut).toHaveBeenCalled()
     expect(await listed()).not.toContain(`folio:${SAM.id}`)
     expect(assign).toHaveBeenCalledWith('./')
   })

@@ -172,3 +172,40 @@ describe('the cookie changes under an open page', () => {
     expect(signedOut).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('syncing before sign-out', () => {
+  test('typing not yet written out is sent, even while a sync is already running', async () => {
+    let releaseFirst: (res: Response) => void = () => {}
+    const bodies: string[] = []
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/me')) return json(200, { account: SAM, tidalUrl: 't' })
+      if (init?.method === 'HEAD') return json(404, {})
+      if (String(url).endsWith('/api/sync')) {
+        bodies.push(String(init?.body))
+        if (bodies.length === 1) return new Promise<Response>((resolve) => (releaseFirst = resolve))
+        return json(200, { id: 'S', seq: 5, more: false, accepted: [{ kind: 'notebook', id: 'typed', seq: 5 }], changes: [] })
+      }
+      return json(200, {})
+    })
+    stop = m.sync.startSync(SAM)
+    await settle()
+    expect(bodies).toHaveLength(1)
+    // Typing the editor has not written out yet: it only reaches the database when it is asked to.
+    let typed = false
+    const unregister = m.sync.registerEditorFlush(async () => {
+      if (typed) return
+      typed = true
+      await m.db.store.putNotebook({ id: 'typed', name: 'typed', color: '#fff', createdAt: 1, updatedAt: 1 })
+    })
+    expect(await m.account.countUnsent()).toBe(0)
+    const done = m.sync.syncBeforeSignOut()
+    await settle()
+    releaseFirst(json(200, { id: 'S', seq: 1, more: false, accepted: [], changes: [] }))
+    await done
+    unregister()
+    expect(typed).toBe(true)
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]).toContain('"id":"typed"')
+    expect(await m.account.countUnsent()).toBe(0)
+  })
+})

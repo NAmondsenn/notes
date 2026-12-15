@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react'
 import { assets } from './assets'
 import { store } from './db'
-import { syncNow } from './sync'
+import { syncBeforeSignOut } from './sync'
 
 /**
  * Who is signed in on this device, and which browser database holds their notes.
@@ -254,13 +254,14 @@ function forgetSummaries() {
 export async function signOutHere(account: Account, ask: (question: string) => Promise<boolean>): Promise<'signed-out' | 'stayed'> {
   const names = knownDatabases(account)
   setDatabases(names, account.id)
-  await syncNow()
+  await syncBeforeSignOut()
   const unsent = await countUnsent()
   if (unsent > 0 && !(await ask(`${changesText(unsent)} ${unsent === 1 ? "hasn't" : "haven't"} reached the server. Sign out anyway?`))) {
     return 'stayed'
   }
-  const res = await fetch(`${API}/logout`, { method: 'POST', cache: 'no-store', credentials: 'same-origin' })
-  if (!res.ok) throw new Error(`Sign-out was refused (${res.status}).`)
+  // A redirect answered by some other page must not count as signed out.
+  const res = await fetch(`${API}/logout`, { method: 'POST', cache: 'no-store', redirect: 'manual', credentials: 'same-origin' })
+  if (!res.ok || res.type === 'opaqueredirect') throw new Error(`Sign-out was refused (${res.status}).`)
   await deleteLocalData(account.id, names)
   if (read(ADOPTED) === account.id) write(ADOPTED, null)
   forgetSummaries()
