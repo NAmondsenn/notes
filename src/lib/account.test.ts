@@ -81,6 +81,21 @@ describe('which database an account opens', () => {
     expect((await listed()).filter((n) => n.includes(ADMIN.id))).toHaveLength(0)
   })
 
+  test('adopting takes the token out of the old sync state and moves the summaries under his id', async () => {
+    await legacyDevice()
+    localStorage.setItem('folio.summary.n1', '{"a":1}')
+    localStorage.setItem('folio.summary', 'true') // the panel's open state
+    await m.account.chooseDatabases(ADMIN)
+    const old = JSON.parse(localStorage.getItem('folio.sync')!) as Record<string, unknown>
+    expect('token' in old).toBe(false)
+    expect(old.server).toBe('S1')
+    expect(old.seq).toBe(40)
+    expect(old.device).toBe('dev1')
+    expect(localStorage.getItem('folio.summary.n1')).toBeNull()
+    expect(localStorage.getItem(`folio.summary.${ADMIN.id}.n1`)).toBe('{"a":1}')
+    expect(localStorage.getItem('folio.summary')).toBe('true')
+  })
+
   test('another account on that device never opens the old database', async () => {
     await legacyDevice()
     const open = vi.spyOn(indexedDB, 'open')
@@ -128,6 +143,8 @@ describe('a sign-out the person did not make', () => {
   }
 
   test('keeps a database with unsent changes and says so', async () => {
+    localStorage.setItem(`folio.sync.${SAM.id}`, '{"seq":5}')
+    localStorage.setItem(`folio.summary.${SAM.id}.n1`, '{}')
     await unsentFor(SAM, 2)
     const said = await m.account.signedOutElsewhere(SAM)
     expect(said).toBe("You were signed out. 2 changes on this device haven't reached the server yet; sign in again as Sam to send them.")
@@ -136,7 +153,8 @@ describe('a sign-out the person did not make', () => {
     expect(kept).toHaveLength(1)
     expect(kept[0].accountId).toBe(SAM.id)
     expect(kept[0].count).toBe(2)
-    expect(localStorage.getItem(`folio.sync.${SAM.id}`) ?? 'none').not.toBeNull()
+    expect(localStorage.getItem(`folio.sync.${SAM.id}`)).toBe('{"seq":5}')
+    expect(localStorage.getItem(`folio.summary.${SAM.id}.n1`)).toBe('{}')
   })
 
   test('one change is worded in the singular', async () => {
@@ -151,6 +169,8 @@ describe('a sign-out the person did not make', () => {
     await m.db.store.loadAll()
     await m.assets.assets.waitingCount()
     localStorage.setItem(`folio.sync.${SAM.id}`, '{}')
+    localStorage.setItem(`folio.summary.${SAM.id}.n1`, '{}')
+    localStorage.setItem(`folio.summary.${KIM.id}.n1`, '{}')
     localStorage.setItem('folio.account', JSON.stringify(SAM))
     expect(await listed()).toContain('folio:' + SAM.id)
     expect(await m.account.signedOutElsewhere(SAM)).toBeNull()
@@ -159,6 +179,9 @@ describe('a sign-out the person did not make', () => {
     expect(localStorage.getItem(`folio.sync.${SAM.id}`)).toBeNull()
     expect(localStorage.getItem('folio.account')).toBeNull()
     expect(m.account.keptChanges()).toHaveLength(0)
+    // Its kept summaries go too, and nobody else's do.
+    expect(localStorage.getItem(`folio.summary.${SAM.id}.n1`)).toBeNull()
+    expect(localStorage.getItem(`folio.summary.${KIM.id}.n1`)).toBe('{}')
   })
 
   test('an unsent picture counts too', async () => {

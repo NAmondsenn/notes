@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { setDatabases } from './account'
 
 const sync = vi.hoisted(() => ({ serverFetch: vi.fn(), syncNow: vi.fn() }))
 vi.mock('./sync', () => sync)
@@ -34,6 +35,7 @@ const reply = (status: number, body: unknown) => ({ ok: status < 400, status, ty
 
 beforeEach(() => {
   localStorage.clear()
+  setDatabases({ notes: 'folio:acc1', assets: 'folio-assets:acc1' }, 'acc1')
   sync.serverFetch.mockReset()
   sync.syncNow.mockReset()
   pictures.ink = []
@@ -215,7 +217,7 @@ describe('the stored summary', () => {
   })
 
   test('a failed request throws words for him and keeps the older summary', async () => {
-    localStorage.setItem('folio.summary.n1', JSON.stringify(stored({ text: 'Older.' })))
+    localStorage.setItem('folio.summary.acc1.n1', JSON.stringify(stored({ text: 'Older.' })))
     const ask = () => requestSummary({ noteId: 'n1', title: 't', text: 'x', images: [], read: 0, total: 0 }, new AbortController().signal)
     sync.serverFetch.mockResolvedValue(reply(502, { error: 'GetFlashed can’t be reached right now.' }))
     await expect(ask()).rejects.toThrow(new RunFailure('GetFlashed can’t be reached right now.'))
@@ -266,22 +268,22 @@ describe('the stored summary', () => {
   })
 
   test('a kept copy for another note, or a damaged one, is ignored', () => {
-    localStorage.setItem('folio.summary.n1', JSON.stringify(stored({ noteId: 'n2' })))
+    localStorage.setItem('folio.summary.acc1.n1', JSON.stringify(stored({ noteId: 'n2' })))
     expect(cachedSummary('n1')).toBeNull()
-    localStorage.setItem('folio.summary.n1', '{not json')
+    localStorage.setItem('folio.summary.acc1.n1', '{not json')
     expect(cachedSummary('n1')).toBeNull()
   })
 })
 
 describe('pruneSummaries', () => {
   test('drops the kept summary of notes that are gone, and nothing else', () => {
-    localStorage.setItem('folio.summary.n1', JSON.stringify(stored()))
-    localStorage.setItem('folio.summary.n2', JSON.stringify(stored({ noteId: 'n2' })))
+    localStorage.setItem('folio.summary.acc1.n1', JSON.stringify(stored()))
+    localStorage.setItem('folio.summary.acc1.n2', JSON.stringify(stored({ noteId: 'n2' })))
     localStorage.setItem('folio.summary', 'true') // the panel's open state, not a summary
     localStorage.setItem('folio.sync', '{}')
     pruneSummaries(['n1'])
-    expect(localStorage.getItem('folio.summary.n1')).not.toBeNull()
-    expect(localStorage.getItem('folio.summary.n2')).toBeNull()
+    expect(localStorage.getItem('folio.summary.acc1.n1')).not.toBeNull()
+    expect(localStorage.getItem('folio.summary.acc1.n2')).toBeNull()
     expect(localStorage.getItem('folio.summary')).toBe('true')
     expect(localStorage.getItem('folio.sync')).toBe('{}')
   })
@@ -291,10 +293,27 @@ describe('pruneSummaries', () => {
     sync.serverFetch.mockResolvedValue(reply(200, stored()))
     await requestSummary({ noteId: 'n1', title: 'T', text: 'x', images: [], read: 0, total: 0 }, new AbortController().signal)
     await loadSummary('n1')
-    expect(localStorage.getItem('folio.summary.n1')).toBeNull()
+    expect(localStorage.getItem('folio.summary.acc1.n1')).toBeNull()
     pruneSummaries(['n1']) // a note that exists is kept again
     await loadSummary('n1')
-    expect(localStorage.getItem('folio.summary.n1')).not.toBeNull()
+    expect(localStorage.getItem('folio.summary.acc1.n1')).not.toBeNull()
+  })
+
+  test("another account's kept summaries are not touched, and nothing is read or written with no account open", async () => {
+    localStorage.setItem('folio.summary.acc2.n9', JSON.stringify(stored({ noteId: 'n9' })))
+    localStorage.setItem('folio.summary.acc1.n2', JSON.stringify(stored({ noteId: 'n2' })))
+    pruneSummaries(['n1'])
+    expect(localStorage.getItem('folio.summary.acc2.n9')).not.toBeNull()
+    expect(localStorage.getItem('folio.summary.acc1.n2')).toBeNull()
+    // Account 2 sees nothing of account 1's, and the other way round.
+    expect(cachedSummary('n9')).toBeNull()
+    expect(localStorage.getItem('folio.summary.acc1.n1')).toBeNull()
+    setDatabases({ notes: 'folio:acc2', assets: 'folio-assets:acc2' }, 'acc2')
+    expect(cachedSummary('n9')).not.toBeNull()
+    localStorage.setItem('folio.summary.acc2.n8', JSON.stringify(stored({ noteId: 'n8' })))
+    pruneSummaries(['n9'])
+    expect(localStorage.getItem('folio.summary.acc2.n8')).toBeNull()
+    expect(localStorage.getItem('folio.summary.acc2.n9')).not.toBeNull()
   })
 
   test('survives storage that throws', () => {

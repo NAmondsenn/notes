@@ -191,32 +191,40 @@ export interface StorageInfo {
 }
 
 /**
- * A 401 means the session may have ended and a 403 that the account may be waiting for approval. Neither is taken
- * at its word: the server is asked who is signed in, and only its answer signs anyone out. Gives 'locked' when the
- * account is gone, 'offline' when that couldn't be found out, and 'error' when it is still signed in.
+ * Asks the server who is signed in, and compares with the account this page has open. A page must never go on
+ * syncing as someone else: if another account has signed in on this browser since (the cookie is shared by
+ * every tab), this page counts as signed out and leaves its database untouched. 'same' when it is still the
+ * same account, 'locked' when it is not (listeners are told once), 'offline' when that couldn't be found out.
  */
 type Refusal = 'locked' | 'offline' | 'error'
+async function whoIsSignedIn(): Promise<'same' | Refusal> {
+  const me = await fetchMe()
+  if (me === 'offline') return 'offline'
+  if (me.account === null || me.account.id !== accountId) {
+    if (!toldSignedOut) {
+      toldSignedOut = true
+      signedOutListeners.forEach((fn) => fn())
+    }
+    return 'locked'
+  }
+  if (me.account.status === 'pending') window.location.reload()
+  return 'same'
+}
+
+/**
+ * A 401 means the session may have ended and a 403 that the account may be waiting for approval. Neither is taken
+ * at its word: only the server's answer to /api/me signs anyone out. Gives 'locked' when the account is gone (or
+ * is someone else now), 'offline' when that couldn't be found out, and 'error' when it is still signed in.
+ */
 let asking: Promise<Refusal> | null = null
 let toldSignedOut = false
 
 function checkSignedIn(): Promise<Refusal> {
-  return (asking ??= (async (): Promise<Refusal> => {
-    try {
-      const me = await fetchMe()
-      if (me === 'offline') return 'offline'
-      if (me.account === null) {
-        if (!toldSignedOut) {
-          toldSignedOut = true
-          signedOutListeners.forEach((fn) => fn())
-        }
-        return 'locked'
-      }
-      if (me.account.status === 'pending') window.location.reload()
-      return 'error'
-    } finally {
+  return (asking ??= whoIsSignedIn()
+    .then((who): Refusal => (who === 'same' ? 'error' : who))
+    .finally(() => {
       asking = null
-    }
-  })())
+    }))
 }
 
 /** Looks at a reply for the two statuses that mean the sign-in may have changed. */
@@ -373,6 +381,13 @@ async function run(): Promise<void> {
   if (!saved.available && !(await findServer())) return
   if (state === 'locked') return
 
+  // Before anything is sent: this page's account must still be the one the cookie belongs to.
+  const who = await whoIsSignedIn()
+  if (who !== 'same') {
+    setState(who)
+    return
+  }
+
   setState('syncing')
   const changed = new Set<string>()
   let conflicts = 0
@@ -421,7 +436,14 @@ async function run(): Promise<void> {
       break
     }
     if (res.status === 409) {
-      // A different server, or its data was replaced: start over and send everything.
+      // A different server, or its data was replaced: start over and send everything. But not when the cookie
+      // now belongs to another account: that is a different server id for the wrong reason, and starting
+      // over would push this account's notes into theirs.
+      const who = await whoIsSignedIn()
+      if (who !== 'same') {
+        setState(who)
+        break
+      }
       const info = (await res.json()) as { id: string }
       await store.resetSync()
       persist({ server: info.id, seq: 0 })

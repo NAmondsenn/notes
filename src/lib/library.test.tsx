@@ -37,7 +37,7 @@ beforeEach(async () => {
   globalThis.indexedDB = new IDBFactory()
   localStorage.clear()
   mods = { library: await import('./library'), db: await import('./db') }
-  ;(await import('./account')).setDatabases({ notes: 'folio', assets: 'folio-assets' })
+  ;(await import('./account')).setDatabases({ notes: 'folio', assets: 'folio-assets' }, 'acc1')
 })
 
 afterEach(async () => {
@@ -267,8 +267,8 @@ describe('getNote', () => {
 })
 
 describe('kept summaries follow the library', () => {
-  const keep = (id: string) => localStorage.setItem(`folio.summary.${id}`, JSON.stringify({ noteId: id, text: 'T', textHash: 'abcd1234', at: 1, read: 0, total: 0 }))
-  const kept = (id: string) => localStorage.getItem(`folio.summary.${id}`) != null
+  const keep = (id: string) => localStorage.setItem(`folio.summary.acc1.${id}`, JSON.stringify({ noteId: id, text: 'T', textHash: 'abcd1234', at: 1, read: 0, total: 0 }))
+  const kept = (id: string) => localStorage.getItem(`folio.summary.acc1.${id}`) != null
 
   /** The library with the clean-up App runs beside it. */
   async function openWithCleanup(notes: NoteMeta[]) {

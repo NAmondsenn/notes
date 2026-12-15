@@ -92,6 +92,7 @@ beforeEach(async () => {
   server.noReads = false
   server.sync = 'synced'
   server.reads = 0
+  ;(await import('../lib/account')).setDatabases({ notes: 'folio:acc1', assets: 'folio-assets:acc1' }, 'acc1')
   mod = await import('./SummaryPanel')
   host = document.createElement('div')
   document.body.append(host)
@@ -203,7 +204,7 @@ describe('SummaryPanel', () => {
   })
 
   test('with no connection the last summary read is still shown', async () => {
-    localStorage.setItem('folio.summary.a', JSON.stringify(made('a', 'Read last week.')))
+    localStorage.setItem('folio.summary.acc1.a', JSON.stringify(made('a', 'Read last week.')))
     server.offline = true
     await render('a')
     await settle()
@@ -340,7 +341,7 @@ describe('SummaryPanel', () => {
 
   test('the summary a run was handed is shown over an older one kept, when storage refuses the new one', async () => {
     server.noReads = true
-    localStorage.setItem('folio.summary.a', JSON.stringify({ ...made('a', 'Kept, older.'), at: 1 }))
+    localStorage.setItem('folio.summary.acc1.a', JSON.stringify({ ...made('a', 'Kept, older.'), at: 1 }))
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('full', 'QuotaExceededError')
     })

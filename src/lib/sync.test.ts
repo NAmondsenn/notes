@@ -40,6 +40,7 @@ describe('requests', () => {
     await m.db.store.putNotebook({ id: 'b', name: 'b', color: '#fff', createdAt: 1, updatedAt: 1 })
     await m.assets.assets.put({ id: 'a'.repeat(40), type: 'image/png', data: new ArrayBuffer(4), at: 1 }, true)
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/me')) return json(200, { account: SAM, tidalUrl: 't' })
       if (String(url).endsWith('/asset/' + 'a'.repeat(40))) return init?.method === 'HEAD' ? json(404, {}) : json(201, { ok: true })
       return json(200, { id: 'S', seq: 4, more: false, accepted: [], changes: [] })
     })
@@ -62,8 +63,10 @@ describe('requests', () => {
 describe('a 401', () => {
   async function run(me: unknown) {
     const signedOut = vi.fn()
+    let asked = 0
     fetchMock.mockImplementation(async (url: string) => {
-      if (String(url).endsWith('/api/me')) return json(200, me)
+      // The first answer is the check before syncing; the session ends after it.
+      if (String(url).endsWith('/api/me')) return json(200, ++asked === 1 ? { account: SAM, tidalUrl: 't' } : me)
       return json(401, { error: 'Sign in first.' })
     })
     m.sync.onSignedOut(signedOut)
@@ -89,7 +92,8 @@ describe('a picture refused for space', () => {
     const said = 'Pictures on this account have reached the 1 GB limit.'
     await m.assets.assets.put({ id: 'a'.repeat(40), type: 'image/png', data: new ArrayBuffer(4), at: 1 }, true)
     await m.assets.assets.put({ id: 'b'.repeat(40), type: 'image/png', data: new ArrayBuffer(4), at: 1 }, true)
-    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/me')) return json(200, { account: SAM, tidalUrl: 't' })
       if (init?.method === 'HEAD') return json(404, {})
       if (init?.method === 'PUT') return json(507, { error: said })
       return json(200, { id: 'S', seq: 1, more: false, accepted: [], changes: [] })
@@ -100,5 +104,71 @@ describe('a picture refused for space', () => {
     await settle()
     expect(notices).toHaveLength(1)
     expect(notices[0]).toBe(said)
+  })
+})
+
+describe('the cookie changes under an open page', () => {
+  const OTHER: Account = { ...SAM, id: '33333333-3333-4333-8333-333333333333', username: 'kim', displayName: 'Kim' }
+  const syncCalls = () => fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/api/sync')).length
+  const assetCalls = () => fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/asset/')).length
+
+  async function put() {
+    await m.db.store.putNotebook({ id: 'b', name: 'b', color: '#fff', createdAt: 1, updatedAt: 1 })
+    await m.assets.assets.put({ id: 'a'.repeat(40), type: 'image/png', data: new ArrayBuffer(4), at: 1 }, true)
+    localStorage.setItem(`folio.sync.${SAM.id}`, JSON.stringify({ available: true, device: 'd', server: 'S', seq: 3 }))
+  }
+
+  test('a 409 while /api/me names another account leaves the outbox and the database untouched', async () => {
+    await put()
+    const reset = vi.spyOn(m.db.store, 'resetSync')
+    const waiting = vi.spyOn(m.assets.assets, 'markAllWaiting')
+    let asked = 0
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/me')) return json(200, { account: ++asked === 1 ? SAM : OTHER, tidalUrl: 't' })
+      if (init?.method === 'HEAD') return json(200, {})
+      return json(409, { id: 'THEIRS' })
+    })
+    const signedOut = vi.fn()
+    m.sync.onSignedOut(signedOut)
+    stop = m.sync.startSync(SAM)
+    await settle()
+    expect(syncCalls()).toBe(1)
+    expect(reset).not.toHaveBeenCalled()
+    expect(waiting).not.toHaveBeenCalled()
+    expect(await m.db.store.unsentCount()).toBe(1)
+    const saved = JSON.parse(localStorage.getItem(`folio.sync.${SAM.id}`)!) as Record<string, unknown>
+    expect(saved.server).toBe('S')
+    expect(saved.seq).toBe(3)
+    expect(signedOut).toHaveBeenCalledTimes(1)
+  })
+
+  test('another account already signed in stops the sync before anything is sent', async () => {
+    await put()
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url).endsWith('/api/me') ? json(200, { account: OTHER, tidalUrl: 't' }) : json(200, { id: 'x', seq: 1, more: false, accepted: [], changes: [] }),
+    )
+    const signedOut = vi.fn()
+    m.sync.onSignedOut(signedOut)
+    stop = m.sync.startSync(SAM)
+    await settle()
+    expect(syncCalls()).toBe(0)
+    expect(assetCalls()).toBe(0)
+    expect(await m.db.store.unsentCount()).toBe(1)
+    expect(signedOut).toHaveBeenCalledTimes(1)
+  })
+
+  test('a 401 while /api/me names another account counts as signed out here', async () => {
+    await put()
+    let asked = 0
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/me')) return json(200, { account: ++asked === 1 ? SAM : OTHER, tidalUrl: 't' })
+      if (init?.method === 'HEAD') return json(401, {})
+      return json(401, {})
+    })
+    const signedOut = vi.fn()
+    m.sync.onSignedOut(signedOut)
+    stop = m.sync.startSync(SAM)
+    await settle()
+    expect(signedOut).toHaveBeenCalledTimes(1)
   })
 })

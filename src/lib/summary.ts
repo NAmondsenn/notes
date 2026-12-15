@@ -3,6 +3,7 @@ import type { Editor } from '@tiptap/core'
 import { loadImage } from '../editor/images'
 import { overlayPictures } from '../ink/export'
 import { overlayOf } from '../ink/extension'
+import { accountKey, openAccountId } from './account'
 import { ASSET_PREFIX, assets } from './assets'
 import { serverFetch, syncNow } from './sync'
 import { RunFailure } from './summaryRuns'
@@ -175,7 +176,11 @@ export async function collectImages(editor: Editor, noteId: string, signal?: Abo
   }
 }
 
-const ROOM = 'folio.summary.'
+/** Kept summaries are per account (they hold the notes' content): `folio.summary.<account>.<note>`. Null until an account is open. */
+function room(): string | null {
+  const id = openAccountId()
+  return id ? `${accountKey('folio.summary', id)}.` : null
+}
 
 function isSummary(value: unknown): value is NoteSummary {
   const v = value as Partial<NoteSummary> | null
@@ -194,7 +199,9 @@ function isSummary(value: unknown): value is NoteSummary {
 /** The last summary read for a note, kept on this device so it can be read offline. */
 export function cachedSummary(noteId: string): NoteSummary | null {
   try {
-    const raw = localStorage.getItem(ROOM + noteId)
+    const prefix = room()
+    if (!prefix) return null
+    const raw = localStorage.getItem(prefix + noteId)
     const value: unknown = raw ? JSON.parse(raw) : null
     return isSummary(value) && value.noteId === noteId ? value : null
   } catch {
@@ -207,12 +214,14 @@ let known: Set<string> | null = null
 
 function keepSummary(noteId: string, summary: NoteSummary | null) {
   try {
+    const prefix = room()
+    if (!prefix) return
     if (summary) {
       // A run or a read that ends after the note was deleted must not bring its key back.
       if (known && !known.has(noteId)) return
-      localStorage.setItem(ROOM + noteId, JSON.stringify(summary))
+      localStorage.setItem(prefix + noteId, JSON.stringify(summary))
     } else {
-      localStorage.removeItem(ROOM + noteId)
+      localStorage.removeItem(prefix + noteId)
     }
   } catch {
     // Private windows may refuse writes; the summary is simply read again next time.
@@ -226,10 +235,13 @@ function keepSummary(noteId: string, summary: NoteSummary | null) {
  */
 export function pruneSummaries(noteIds: Iterable<string>) {
   known = new Set(noteIds)
+  // Only the open account's own keys: another account's summaries are not this library's to judge.
+  const prefix = room()
+  if (!prefix) return
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i)
-      if (key?.startsWith(ROOM) && !known.has(key.slice(ROOM.length))) localStorage.removeItem(key)
+      if (key?.startsWith(prefix) && !known.has(key.slice(prefix.length))) localStorage.removeItem(key)
     }
   } catch {
     // Without storage there is nothing kept to remove.

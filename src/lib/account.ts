@@ -139,11 +139,41 @@ function adopt(accountId: string) {
       // A sync state that can't be read starts over, which only costs a full sync.
     }
   }
+  // The old token is of no use any more, and scripts should never see it: take it out of the old state too.
+  if (old) {
+    try {
+      const { token: _token, ...rest } = JSON.parse(old) as Record<string, unknown>
+      write('folio.sync', JSON.stringify(rest))
+    } catch {
+      // Left as it is.
+    }
+  }
+  moveSummaries(accountId)
   for (const base of ['folio.assets.wanted', 'folio.seeded']) {
     const value = read(base)
     if (value !== null && read(accountKey(base, accountId)) === null) write(accountKey(base, accountId), value)
   }
   write(ADOPTED, accountId)
+}
+
+/** Summaries kept before there were accounts (`folio.summary.<note>`) were the admin's: they move under his id. */
+function moveSummaries(accountId: string) {
+  try {
+    const base = 'folio.summary.'
+    const old: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      // A per-account key has a dot after the id; an old one is the prefix and a note id, which has none.
+      if (key?.startsWith(base) && !key.slice(base.length).includes('.')) old.push(key)
+    }
+    for (const key of old) {
+      const value = localStorage.getItem(key)
+      if (value !== null) localStorage.setItem(`${accountKey('folio.summary', accountId)}.${key.slice(base.length)}`, value)
+      localStorage.removeItem(key)
+    }
+  } catch {
+    // Summaries are read from the server again.
+  }
 }
 
 /** Which databases hold this account's notes, deciding (and recording) the admin's adoption of the old one. */
@@ -189,6 +219,16 @@ export async function deleteLocalData(accountId: string, names: Databases): Prom
   await deleteDatabase(names.assets)
   for (const base of ['folio.sync', 'folio.assets.wanted', 'folio.seeded']) write(accountKey(base, accountId), null)
   forgetKept(accountId)
+  // The kept summaries hold the notes' text, so they go with the database.
+  try {
+    const prefix = `${accountKey('folio.summary', accountId)}.`
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i)
+      if (key?.startsWith(prefix)) localStorage.removeItem(key)
+    }
+  } catch {
+    // Without storage there is nothing kept.
+  }
 }
 
 /* ---------- A sign-out the person didn't make ---------- */
