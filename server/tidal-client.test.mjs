@@ -130,6 +130,20 @@ test('the timer and reconcile answers come from the fake and are seen', async ()
   assert.equal(rig.fake.seen.some((each) => each.method === 'GET' && each.path === '/internal/timer?app=notes'), true)
 })
 
+test("a timer action always goes as Notes' own, whatever the caller put in the body", async () => {
+  const rig = await setup()
+  const { body } = await signIn(rig)
+  // Another app's name in the body is overwritten, not passed on (the fake would answer 403 to it).
+  const sent = await rig.client.timer(body.grant, { app: 'flashcards', action: 'start', itemId: 'n1' })
+  assert.equal(sent.status, 200)
+  assert.deepEqual(rig.fake.seen.at(-1).body, { app: 'notes', action: 'start', itemId: 'n1' })
+  // No app at all gets it too, and the caller's own object is not changed.
+  const mine = { action: 'stop' }
+  assert.equal((await rig.client.timer(body.grant, mine)).status, 200)
+  assert.deepEqual(rig.fake.seen.at(-1).body, { app: 'notes', action: 'stop' })
+  assert.deepEqual(mine, { action: 'stop' })
+})
+
 test('refusalOf names only the three reasons', async () => {
   for (const reason of ['revoked', 'declined', 'deleted']) {
     const rig = await setup()

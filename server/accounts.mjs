@@ -15,6 +15,8 @@ import { ACCOUNT_ID } from './config.mjs'
 import { refusalOf } from './tidal-client.mjs'
 
 export const SESSION_DAYS = 90
+// Tidal is asked about an account only while it has been used this recently (see active).
+export const ACTIVE_DAYS = 30
 const DAY = 24 * 60 * 60 * 1000
 const SESSION_MS = SESSION_DAYS * DAY
 // A session's lastSeen moves forward at most once a day, so a busy device is not a disk write on every request.
@@ -254,11 +256,11 @@ export async function openAccounts(dataDir, { adminId, client, now = Date.now, o
       save({ sessionsToo: false }).catch((err) => console.error(err))
     },
 
-    /** Accounts that can still be asked about: signed in, not ended, with a grant and a session that has not run out. */
+    /** Accounts Tidal's rounds are for: approved, not ended, with a grant, and used in the last ACTIVE_DAYS days. */
     active(at = now()) {
-      const live = new Set()
-      for (const s of sessions.values()) if (at - s.lastSeen <= SESSION_MS) live.add(s.accountId)
-      return [...accounts.values()].filter((entry) => !entry.ended && entry.grant && live.has(entry.id))
+      return [...accounts.values()].filter(
+        (entry) => !entry.ended && entry.grant && entry.status === 'approved' && at - (Number(entry.lastUsedAt) || 0) <= ACTIVE_DAYS * DAY,
+      )
     },
 
     /**

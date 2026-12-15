@@ -10,7 +10,7 @@
  *
  * Settings (environment variables):
  *   TIDAL_ADMIN_ACCOUNT_ID  required; the admin's Tidal account id (a lowercase UUID). On the first start the old single store in NOTES_DATA is copied into accounts/<this id>/
- *   TIDAL_URL       Tidal's address for server-to-server calls, e.g. http://127.0.0.1:8790
+ *   TIDAL_URL       Tidal's address for server-to-server calls, e.g. http://127.0.0.1:8790; notebooks stay in step with each account's subjects there, and its timer is passed on
  *   TIDAL_PUBLIC_URL  Tidal's public address, where the browser is sent to sign in
  *   TIDAL_APP_KEY   the key Tidal gave Notes (32 or more characters)
  *   NOTES_DATA      where notes are stored      (default: ../data); accounts.json, sessions.json and flow-key (the sign-in cookie's key) live here too
@@ -33,9 +33,10 @@ import { SECURITY_HEADERS, send, readJson, readBytes, sameOrigin, rateLimit, set
 import { writeAtomic } from './store.mjs'
 import { readConfig, describeSize } from './config.mjs'
 import { copyOldStore, MigrationError } from './migrate.mjs'
-import { tidalClient } from './tidal-client.mjs'
+import { tidalClient, refusalOf } from './tidal-client.mjs'
 import { openAccounts } from './accounts.mjs'
 import { startDeletedSweep } from './deleted.mjs'
+import { startTidalRounds } from './tidal-sync.mjs'
 import { openFlowKey, flowCookie, authStart, authCallback, sessionOf, sessionToken, sessionCookie, SESSION_COOKIE } from './auth.mjs'
 
 // A start that cannot work until someone changes something exits with 78 (EX_CONFIG), and the service file tells
@@ -325,8 +326,11 @@ async function asset(store, req, res, id, { limit = null } = {}) {
 const client = tidalClient({ url: config.tidalUrl, appKey: config.appKey })
 let accounts
 let flow
+// Started below, once the server is up; a notebook changed before then is picked up by the first round.
+let rounds = null
 try {
-  accounts = await openAccounts(DATA, { adminId: config.adminId, client })
+  // A notebook changed on a device brings that account's round forward.
+  accounts = await openAccounts(DATA, { adminId: config.adminId, client, onNotebookChange: (id) => rounds?.soon(id) })
   flow = flowCookie(await openFlowKey(DATA))
 } catch (err) {
   console.error(`Sign-ins could not be set up (${err.message}). Nothing was changed; the server will not start.`)
@@ -367,6 +371,42 @@ async function within(promise, ms) {
   }
 }
 
+/* ---------- The timer ---------- */
+
+/**
+ * Tidal's timer for this account: GET reads it, POST { action, notebookId?, detail? } changes it. The account and the
+ * grant come from the session, and the app is always Notes: nothing in the request can name another. Tidal ending the
+ * grant signs the account out; Tidal being down, or answering oddly, changes nothing but this reply.
+ */
+async function timerProxy(req, res, id, entry) {
+  if (!config.tidalUrl || !config.appKey || !entry.grant) return send(res, 404, { error: 'Tidal is not set up on this server.' })
+  const { grant } = entry
+  let sent = null
+  if (req.method === 'POST') {
+    const body = await readJson(req, 10_000)
+    sent = {
+      action: typeof body?.action === 'string' ? body.action : '',
+      itemId: typeof body?.notebookId === 'string' ? body.notebookId : undefined,
+      detail: typeof body?.detail === 'string' ? body.detail.slice(0, 120) : undefined,
+    }
+  }
+  let reply
+  try {
+    reply = await client.timer(grant, sent)
+  } catch {
+    return send(res, 502, { error: 'Tidal can’t be reached right now.' })
+  }
+  const reason = refusalOf(reply)
+  if (reason) {
+    // The account may have signed in again while Tidal was answering: that answer is about the old grant.
+    if (accounts.get(id)?.grant === grant) await accounts.endAccount(id, reason)
+    return send(res, 401, { error: 'Sign in first.' })
+  }
+  // A 401 or 403 from Tidal is about Notes' grant, not about the browser: as a status here the page would read it as being signed out.
+  if (reply.status === 401 || reply.status === 403 || reply.body === null) return send(res, 502, { error: 'Tidal can’t be reached right now.' })
+  return send(res, reply.status, reply.body)
+}
+
 /* ---------- HTTP ---------- */
 
 const CHANGES = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -401,6 +441,7 @@ async function api(req, res, route) {
   const data =
     (route === '/storage' && req.method === 'GET') ||
     (route === '/sync' && req.method === 'POST') ||
+    (route === '/tidal' && (req.method === 'GET' || req.method === 'POST')) ||
     route.startsWith('/asset/') ||
     (route === '/summary' && (req.method === 'POST' || req.method === 'GET'))
   if (!data) return send(res, 404, { error: 'Not found.' })
@@ -414,6 +455,7 @@ async function api(req, res, route) {
   const admin = accounts.isAdmin(who.accountId)
   if (route === '/summary' && !admin) return send(res, 403, { error: 'Summaries are only on the admin account.' })
 
+  if (route === '/tidal') return timerProxy(req, res, who.accountId, entry)
   if (route === '/storage') {
     if (!admin) {
       // Other accounts have a limit on pictures, and that is the whole of their storage as far as they can tell.
@@ -528,6 +570,8 @@ for (const name of ['NOTES_PASSWORD', 'TIDAL_SYNC_KEY']) {
 
 // Tidal's list of deleted accounts, once an hour (the first look a minute after the start).
 const stopSweep = config.tidalUrl && config.appKey ? startDeletedSweep({ client, accounts, dataDir: DATA, adminId: config.adminId }) : () => {}
+// Each account's subjects with Tidal, every 15 seconds and soon after a notebook changes.
+if (config.tidalUrl && config.appKey) rounds = startTidalRounds({ accounts, client })
 
 server.listen(PORT, HOST, () => {
   console.log(`Notes is running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`)
@@ -541,6 +585,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     server.close()
     stopSweep()
+    rounds?.stop()
     // Let a request that is being written finish, then stop.
     Promise.allSettled([accounts.closeAll(), accounts.flush()]).finally(() => process.exit(0))
   })

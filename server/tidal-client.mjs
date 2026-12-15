@@ -38,9 +38,9 @@ export function tidalClient({ url, appKey, timeoutMs = 10_000 }) {
     /** Swaps the one-time code for the account and a grant. */
     token: (code, codeVerifier) => call('POST', '/internal/connect/token', { body: { code, codeVerifier } }),
     account: (grant) => call('GET', '/internal/account', { grant }),
-    /** The timer's state (no body, a GET) or an action on it (a POST). */
+    /** The timer's state (no body, a GET) or an action on it (a POST). The app is always Notes: a body never names another. */
     timer: (grant, body) =>
-      body == null ? call('GET', '/internal/timer?app=notes', { grant }) : call('POST', '/internal/timer', { grant, body }),
+      body == null ? call('GET', '/internal/timer?app=notes', { grant }) : call('POST', '/internal/timer', { grant, body: { ...body, app: 'notes' } }),
     reconcileNotes: (grant, body) => call('POST', '/internal/reconcile/notes', { grant, body }),
     deletedAccounts: () => call('GET', '/internal/deleted-accounts'),
     /** Whether Tidal offers Google. Public, so it sends no key. */
