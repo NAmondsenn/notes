@@ -104,18 +104,16 @@ export function setCookie(req, name, value, { path = '/', maxAgeSecs } = {}) {
 }
 
 /**
- * Whether a browser made this request from this site. A request with no `Origin` is not from a browser page (a
- * script, a test) and passes, since SameSite=Lax already keeps the cookie off cross-site posts. One that names
- * another host, or `null`, does not.
+ * Whether a browser made this request from this site: the `Origin` must be this request's scheme and host exactly
+ * (as Tidal's crossSite does), so http against https and a sibling subdomain both fail. A request with no `Origin` is
+ * not from a browser page (a script, a test) and passes, since SameSite=Lax already keeps the cookie off cross-site
+ * posts. `null`, which a sandboxed frame or a redirect from another site sends, does not.
  */
 export function sameOrigin(req) {
   const origin = req.headers.origin
   if (origin === undefined) return true
-  try {
-    return new URL(String(origin)).host.toLowerCase() === String(req.headers.host ?? '').toLowerCase()
-  } catch {
-    return false
-  }
+  const own = `${isHttps(req) ? 'https' : 'http'}://${req.headers.host ?? ''}`.toLowerCase()
+  return String(origin).toLowerCase() === own
 }
 
 /**

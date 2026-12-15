@@ -5,14 +5,20 @@
 import { spawn } from 'node:child_process'
 import net from 'node:net'
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import fsp from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openStore, writeAtomic, sha } from '../store.mjs'
+import { APP_KEY } from './fake-tidal.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 export const NOTES_SERVER = path.join(HERE, '..', 'server.mjs')
 const T = 1_700_000_000_000
+
+/** The admin's Tidal account id in the tests: a fixed lowercase UUID. */
+export const ADMIN_ID = '3f2c9a10-7b1e-4d55-9c3a-0a1b2c3d4e5f'
 
 /**
  * Writes the single store as the password version of Notes leaves it in `dir`: notebooks, notes, pictures
@@ -106,4 +112,108 @@ export function startNotesRaw(env) {
       return exited
     },
   }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Starts the real Notes server on a free port with the settings a signed-in server needs, and waits until it listens.
+ * `env` goes on top of the defaults (a value of `undefined` removes a setting). With `dir` the server uses that folder
+ * (its `data` and `dist` inside) instead of a new temporary one, so a test can stop it, change a file and start it again;
+ * `stop({ keep: true })` leaves the folder for that.
+ *
+ * @param {Record<string, string | undefined>} [env]
+ * @param {{ tidal?: { url: string }, dir?: string }} [options] `tidal` is a fake Tidal from startFakeTidal
+ */
+export async function startNotes(env = {}, { tidal, dir } = {}) {
+  const root = dir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'notes-test-'))
+  const dataDir = path.join(root, 'data')
+  const distDir = path.join(root, 'dist')
+  fs.mkdirSync(distDir, { recursive: true })
+  const port = await freePort()
+  const settings = {
+    // The settings of the old versions never leak in from the machine running the tests.
+    NOTES_PASSWORD: undefined,
+    TIDAL_SYNC_KEY: undefined,
+    TIDAL_URL: tidal?.url ?? '',
+    TIDAL_PUBLIC_URL: 'http://tidal.test',
+    TIDAL_APP_KEY: APP_KEY,
+    TIDAL_ADMIN_ACCOUNT_ID: ADMIN_ID,
+    SUMMARY_KEY: 's'.repeat(40),
+    NOTES_DATA: dataDir,
+    NOTES_DIST: distDir,
+    PORT: String(port),
+    HOST: '127.0.0.1',
+    ...env,
+  }
+  const full = { ...process.env, ...settings }
+  for (const name of Object.keys(full)) if (full[name] === undefined) delete full[name]
+  const child = spawn(process.execPath, [NOTES_SERVER], { env: full, stdio: ['ignore', 'pipe', 'pipe'] })
+  let text = ''
+  child.stdout.on('data', (d) => (text += d))
+  child.stderr.on('data', (d) => (text += d))
+  const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve(code ?? signal)))
+  const end = Date.now() + 15_000
+  while (!text.includes('Notes is running')) {
+    if ((await Promise.race([exited, sleep(50).then(() => null)])) !== null) throw new Error(`Notes exited early: ${text}`)
+    if (Date.now() > end) {
+      child.kill('SIGKILL')
+      throw new Error(`Notes did not start: ${text}`)
+    }
+  }
+  return {
+    base: `http://127.0.0.1:${port}`,
+    dir: root,
+    dataDir: settings.NOTES_DATA,
+    pid: child.pid,
+    output: () => text,
+    async stop({ keep = false } = {}) {
+      child.kill('SIGTERM')
+      await exited
+      if (!keep) fs.rmSync(root, { recursive: true, force: true })
+    },
+  }
+}
+
+/** The `name=value` part of each Set-Cookie header of a reply. */
+export const cookiesSet = (res) => Object.fromEntries(res.headers.getSetCookie().map((line) => line.split(';')[0].split(/=(.*)/s).slice(0, 2)))
+
+/**
+ * Signs `accountId` in the way a browser does: /auth/start, then the code Tidal would have made (the fake's issueCode,
+ * checked against the challenge in the redirect), then /auth/callback with the flow cookie. Returns 'notes_session=<token>'.
+ */
+export async function signInAs(notes, tidal, accountId) {
+  const start = await fetch(`${notes.base}/auth/start?via=password`, { redirect: 'manual' })
+  const to = new URL(start.headers.get('location'))
+  const flow = `notes_flow=${cookiesSet(start).notes_flow}`
+  const code = tidal.issueCode(accountId, to.searchParams.get('code_challenge'))
+  const done = await fetch(`${notes.base}/auth/callback?code=${code}&state=${to.searchParams.get('state')}`, {
+    redirect: 'manual',
+    headers: { Cookie: flow },
+  })
+  const session = cookiesSet(done).notes_session
+  if (!session) throw new Error(`Signing in as ${accountId} did not give a session: ${done.status} ${done.headers.get('location')}`)
+  return `notes_session=${session}`
+}
+
+/** One call to Notes' API as the holder of `cookie` (or nobody). A body is sent as JSON. */
+export async function api(notes, cookie, method, route, body, headers = {}) {
+  const res = await fetch(`${notes.base}/api${route}`, {
+    method,
+    headers: {
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...headers,
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: 'manual',
+  })
+  const text = await res.text()
+  let json = null
+  try {
+    json = JSON.parse(text)
+  } catch {
+    /* not JSON */
+  }
+  return { status: res.status, json, headers: res.headers, text }
 }

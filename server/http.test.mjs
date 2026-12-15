@@ -31,9 +31,30 @@ test('setCookie is HttpOnly and SameSite=Lax, Secure only over HTTPS, and never 
 
 test('sameOrigin lets no Origin through and refuses another host or null', () => {
   assert.equal(sameOrigin(req({ host: 'notes.example' })), true)
-  assert.equal(sameOrigin(req({ host: 'notes.example', origin: 'https://notes.example' })), true)
+  assert.equal(sameOrigin(req({ host: 'notes.example', origin: 'http://notes.example' })), true)
   assert.equal(sameOrigin(req({ host: 'notes.example', origin: 'https://evil.example' })), false)
   assert.equal(sameOrigin(req({ host: 'notes.example', origin: 'null' })), false)
+})
+
+test('sameOrigin compares the scheme as well as the host', () => {
+  const secure = { host: 'notes.example', 'x-forwarded-proto': 'https' }
+  assert.equal(sameOrigin(req({ ...secure, origin: 'https://notes.example' })), true)
+  assert.equal(sameOrigin(req({ ...secure, origin: 'HTTPS://Notes.Example' })), true, 'case does not matter')
+  assert.equal(sameOrigin(req({ ...secure, origin: 'http://notes.example' })), false, 'http page against an https site')
+  assert.equal(sameOrigin(req({ host: 'notes.example', origin: 'https://notes.example' })), false, 'https page against a plain-http request')
+  assert.equal(sameOrigin(req({ host: 'notes.example', 'cf-visitor': '{"scheme":"https"}', origin: 'https://notes.example' })), true)
+})
+
+test('sameOrigin refuses a sibling subdomain, a longer name and another port', () => {
+  const secure = { host: 'notes.example', 'x-forwarded-proto': 'https' }
+  assert.equal(sameOrigin(req({ ...secure, origin: 'https://evil.notes.example' })), false)
+  assert.equal(sameOrigin(req({ ...secure, origin: 'https://notes.example.evil.test' })), false)
+  assert.equal(sameOrigin(req({ ...secure, origin: 'https://other.example' })), false)
+  assert.equal(sameOrigin(req({ host: 'localhost:8787', origin: 'http://localhost:9999' })), false)
+  assert.equal(sameOrigin(req({ host: 'localhost:8787', origin: 'http://localhost:8787' })), true)
+  assert.equal(sameOrigin(req({ ...secure, origin: 'https://notes.example/' })), false, 'an Origin never has a path')
+  assert.equal(sameOrigin(req({ origin: 'http://notes.example' })), false, 'no Host to match')
+  assert.equal(sameOrigin(req({ ...secure, origin: '' })), false)
 })
 
 test('rateLimit allows max takes per key in a window, then again after it', () => {

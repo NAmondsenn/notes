@@ -8,18 +8,18 @@
  *
  * Settings (environment variables):
  *   TIDAL_ADMIN_ACCOUNT_ID  required; the admin's Tidal account id (a lowercase UUID). On the first start the old single store in NOTES_DATA is copied into accounts/<this id>/
- *   NOTES_PASSWORD  required for now; the password devices use to sign in
- *   NOTES_DATA      where notes are stored      (default: ../data)
+ *   TIDAL_URL       Tidal's address for server-to-server calls, e.g. http://127.0.0.1:8790
+ *   TIDAL_PUBLIC_URL  Tidal's public address, where the browser is sent to sign in
+ *   TIDAL_APP_KEY   the key Tidal gave Notes (32 or more characters)
+ *   NOTES_DATA      where notes are stored      (default: ../data); accounts.json, sessions.json and flow-key (the sign-in cookie's key) live here too
  *   NOTES_DIST      the built app to serve      (default: ../dist)
  *   PORT            port to listen on           (default: 8787)
  *   HOST            address to listen on        (default: 0.0.0.0)
- *   TIDAL_URL       Tidal's address, e.g. http://127.0.0.1:8790 (optional)
- *   TIDAL_SYNC_KEY  the key Tidal was given; with TIDAL_URL, notebooks stay in step with Tidal's subjects
- *   FLASHCARDS_URL  GetFlashed's address, e.g. http://127.0.0.1:3005 (optional); with TIDAL_SYNC_KEY, notes can be summarised, and each summary is kept as a file in NOTES_DATA/summaries
+ *   SUMMARY_KEY     32 or more characters, shared with GetFlashed only
+ *   FLASHCARDS_URL  GetFlashed's address, e.g. http://127.0.0.1:3005 (optional); with SUMMARY_KEY, notes can be summarised, and each summary is kept as a file in NOTES_DATA/summaries
  *   FLASHCARDS_TIMEOUT_MS  how long to wait for a summary (default: 100000, a little over GetFlashed's own 90 seconds)
  *   FLASHCARDS_UPLOAD_TIMEOUT_MS  how long the browser has to send its summary request (default: 60000)
  *   NOTES_PICTURE_LIMIT_BYTES     one account's pictures (default: 1 GiB)
- *   TIDAL_PUBLIC_URL, TIDAL_APP_KEY, SUMMARY_KEY  read and checked now; used from the sign-in work onwards
  */
 import http from 'node:http'
 import https from 'node:https'
@@ -27,10 +27,13 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { SECURITY_HEADERS, send, readJson, readBytes, addressOf } from './http.mjs'
-import { openStore, writeAtomic, sha } from './store.mjs'
+import { SECURITY_HEADERS, send, readJson, readBytes, sameOrigin, rateLimit, setCookie } from './http.mjs'
+import { openStore, writeAtomic } from './store.mjs'
 import { readConfig } from './config.mjs'
 import { copyOldStore, MigrationError } from './migrate.mjs'
+import { tidalClient } from './tidal-client.mjs'
+import { openAccounts } from './accounts.mjs'
+import { openFlowKey, flowCookie, authStart, authCallback, sessionOf, sessionToken, sessionCookie, SESSION_COOKIE } from './auth.mjs'
 
 // A start that cannot work until someone changes something exits with 78 (EX_CONFIG), and the service file tells
 // systemd not to restart on it: a retry every few seconds would only redo the same copy.
@@ -47,17 +50,9 @@ const DIST = config.distDir
 const DATA = config.dataDir
 const PORT = config.port
 const HOST = config.host
-const PASSWORD = process.env.NOTES_PASSWORD ?? ''
-const TIDAL_URL = config.tidalUrl
-const TIDAL_SYNC_KEY = process.env.TIDAL_SYNC_KEY ?? ''
 const FLASHCARDS_URL = config.flashcardsUrl
 const SUMMARY_TIMEOUT = config.summaryTimeoutMs
 const SUMMARY_UPLOAD_TIMEOUT = config.summaryUploadTimeoutMs
-
-if (PASSWORD.length < 8) {
-  console.error('Set NOTES_PASSWORD to a password of at least 8 characters before starting the server.')
-  process.exit(EX_CONFIG)
-}
 
 const MAX_BODY = 32 * 1024 * 1024
 // One picture (a photo, a page of a PDF). Cloudflare's free plan stops uploads at 100 MB.
@@ -67,14 +62,6 @@ const ASSET_ID = /^[a-f0-9]{40}$/
 const MAX_SUMMARY = 10 * 1024 * 1024
 // A summary is a few pages of text; anything bigger from GetFlashed is not one.
 const MAX_SUMMARY_REPLY = 1024 * 1024
-const LOGIN_WINDOW = 15 * 60 * 1000
-// After this many wrong tries from one address, sign-in is timed out for a while,
-// and the wait doubles with each further try (1, 2, 4… minutes) up to LOCK_CAP.
-const LOGIN_SOFT_LIMIT = 5
-const LOCK_CAP = 60 * 60 * 1000
-// A backstop against a flood from many addresses at once. Generous, so normal use never hits it.
-const LOGIN_TRIES_OVERALL = 200
-
 // The app only ever loads its own scripts. Notes may contain pasted pictures
 // from other sites, so images are allowed from anywhere.
 const CONTENT_SECURITY_POLICY = [
@@ -109,7 +96,7 @@ const CONTENT_TYPES = {
 
 /* ---------- Storage ---------- */
 
-// The notes live in a store (see store.mjs). The password and the signed-in devices are kept in its meta.json.
+// The notes live in a store (see store.mjs).
 // First start: the old single store is copied into the admin's folder and checked before anything opens it.
 // NOTES_TEST_BREAK_COPY is for the tests only: it makes the copy differ so that the refusal can be seen.
 const breakCopy = process.env.NOTES_TEST_BREAK_COPY === '1' ? (dir) => fs.appendFileSync(path.join(dir, 'meta.json'), ' ') : undefined
@@ -129,195 +116,11 @@ try {
   }
   process.exit(EX_CONFIG)
 }
-// Until the accounts work lands the server still has one store: the admin's.
+// Until each account has its own folder (the next task) the one store is the admin's.
 const STORE_DIR = path.join(DATA, 'accounts', config.adminId)
-const store = await openStore(STORE_DIR, { onNotebookChange: () => scheduleTidal(1000) })
-const meta = store.meta
-let tokens = new Set()
+const store = await openStore(STORE_DIR)
 
 const keyOf = (kind, id) => `${kind}:${id}`
-
-async function saveMeta() {
-  tokens = new Set(meta.tokens.map((t) => t.hash))
-  await store.saveMeta()
-}
-
-async function openPassword() {
-  meta.password ??= null
-  meta.tokens ??= []
-  // Changing the password signs every device out.
-  const salt = meta.password?.salt ?? crypto.randomBytes(16).toString('hex')
-  const hash = crypto.scryptSync(PASSWORD, salt, 32).toString('hex')
-  if (meta.password?.hash !== hash) {
-    if (meta.password) console.log('The password has changed: all devices will need to sign in again.')
-    meta.password = { salt, hash }
-    meta.tokens = []
-  }
-  await saveMeta()
-}
-
-/* ---------- Tidal ---------- */
-
-/*
- * Tidal holds one list of subjects shared by Tidal, Notes and GetFlashed; here a
- * subject is a top-level notebook (a folder with no parentId). Each round sends Tidal
- * the notebooks (and the ones deleted) and makes the changes it asks for, written as
- * ordinary records so every device picks them up on its next sync. Subfolders are
- * sent with topLevel: false, so Tidal never makes one a subject. Removing a subject
- * removes its subfolders too and moves the notes in all of them to the Trash, as
- * deleting it in the app does. The top-level Templates notebook is never a subject.
- */
-const TIDAL_WRITER = 'tidal'
-const TIDAL_EVERY = 15_000
-let tidalTimer = null
-let tidalRunning = false
-let tidalLastError = ''
-
-async function tidalSnapshot(store) {
-  const items = []
-  const deleted = []
-  for (const entry of store.index.values()) {
-    if (entry.kind !== 'notebook') continue
-    if (entry.deleted) {
-      deleted.push(entry.id)
-      continue
-    }
-    const nb = await store.readData('notebook', entry.id)
-    if (!nb || typeof nb.name !== 'string') continue
-    const topLevel = !nb.parentId
-    if (topLevel && nb.name.trim().toLowerCase() === 'templates') continue
-    items.push({
-      id: entry.id,
-      name: nb.name,
-      color: nb.color ?? null,
-      topLevel,
-      updatedAt: Number(nb.updatedAt) || entry.updatedAt,
-      seq: entry.seq,
-    })
-  }
-  return { items, deleted }
-}
-
-/** A notebook and every subfolder below it, by the parentId in the records. A repeat ends the walk. */
-async function tidalSubtree(store, rootId) {
-  const kids = new Map()
-  for (const e of store.index.values()) {
-    if (e.kind !== 'notebook' || e.deleted) continue
-    const parent = (await store.readData('notebook', e.id))?.parentId
-    if (typeof parent !== 'string' || !parent) continue
-    if (!kids.has(parent)) kids.set(parent, [])
-    kids.get(parent).push(e.id)
-  }
-  const found = new Set([rootId])
-  const queue = [rootId]
-  while (queue.length) {
-    for (const id of kids.get(queue.shift()) ?? []) {
-      if (found.has(id)) continue
-      found.add(id)
-      queue.push(id)
-    }
-  }
-  return found
-}
-
-async function tidalApply(store, actions, snapshot) {
-  const seqAtSnapshot = new Map(snapshot.items.map((i) => [i.id, i.seq]))
-  const now = Date.now()
-  let wrote = false
-  const put = async (kind, id, data, updatedAt, deleted = false) => {
-    await store.writeRecord({ kind, id, seq: store.counter + 1, updatedAt, deleted, writer: TIDAL_WRITER }, data)
-    wrote = true
-  }
-  const valid = (a) => a && typeof a.id === 'string' && a.id.length <= 200
-  const named = (a) => typeof a.name === 'string' && a.name.trim() && typeof a.color === 'string'
-
-  for (const a of actions.create ?? []) {
-    if (!valid(a) || !named(a)) continue
-    // Never overwrite a notebook that is already there (for example one renamed to "Templates").
-    if (store.index.get(keyOf('notebook', a.id))?.deleted === false) continue
-    await put('notebook', a.id, { id: a.id, name: a.name, color: a.color, createdAt: now, updatedAt: a.updatedAt }, a.updatedAt)
-  }
-  for (const a of actions.update ?? []) {
-    if (!valid(a) || !named(a)) continue
-    const entry = store.index.get(keyOf('notebook', a.id))
-    // Edited on a device since the snapshot: leave it, and Tidal sorts it out next round.
-    if (!entry || entry.deleted || entry.seq !== seqAtSnapshot.get(a.id)) continue
-    const nb = await store.readData('notebook', a.id)
-    if (!nb) continue
-    await put('notebook', a.id, { ...nb, name: a.name, color: a.color, updatedAt: a.updatedAt }, a.updatedAt)
-  }
-  for (const a of actions.remove ?? []) {
-    if (!valid(a)) continue
-    const entry = store.index.get(keyOf('notebook', a.id))
-    if (!entry || entry.deleted) continue
-    const gone = await tidalSubtree(store, a.id)
-    for (const id of gone) await put('notebook', id, null, now, true)
-    for (const e of [...store.index.values()]) {
-      if (e.kind !== 'note' || e.deleted) continue
-      const note = await store.readData('note', e.id)
-      if (!note?.meta || !gone.has(note.meta.notebookId) || note.meta.trashedAt != null) continue
-      await put('note', e.id, { ...note, meta: { ...note.meta, trashedAt: now, updatedAt: now } }, now)
-    }
-  }
-  if (wrote) await store.syncLog()
-}
-
-async function tidalRound() {
-  const snapshot = await store.inTurn(() => tidalSnapshot(store))
-  const res = await fetch(`${TIDAL_URL}/internal/reconcile/notes`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${TIDAL_SYNC_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ items: snapshot.items.map(({ seq, ...item }) => item), deleted: snapshot.deleted }),
-    signal: AbortSignal.timeout(10_000),
-  })
-  if (!res.ok) throw new Error(`Tidal answered ${res.status}`)
-  const { actions } = await res.json()
-  const count = (actions?.create?.length ?? 0) + (actions?.update?.length ?? 0) + (actions?.remove?.length ?? 0)
-  if (count) await store.inTurn(() => tidalApply(store, actions, snapshot))
-  return count
-}
-
-async function syncWithTidal() {
-  if (tidalRunning) return scheduleTidal(1000)
-  tidalRunning = true
-  try {
-    // A second round right after any changes tells Tidal how they went.
-    if (await tidalRound()) await tidalRound()
-    if (tidalLastError) console.log('Syncing subjects with Tidal again.')
-    tidalLastError = ''
-  } catch (err) {
-    const message = err?.message ?? String(err)
-    if (message !== tidalLastError) console.warn(`Could not sync subjects with Tidal: ${message}`)
-    tidalLastError = message
-  } finally {
-    tidalRunning = false
-  }
-}
-
-/** The Tidal timer for the app: GET reads it, POST { action, notebookId?, detail? } changes it. */
-async function tidalTimerProxy(req, res) {
-  if (!TIDAL_URL || !TIDAL_SYNC_KEY) return send(res, 404, { error: 'Tidal is not set up on this server.' })
-  const init = { headers: { Authorization: `Bearer ${TIDAL_SYNC_KEY}` }, signal: AbortSignal.timeout(8000) }
-  let url = `${TIDAL_URL}/internal/timer?app=notes`
-  if (req.method === 'POST') {
-    const body = await readJson(req, 10_000)
-    url = `${TIDAL_URL}/internal/timer`
-    init.method = 'POST'
-    init.headers['Content-Type'] = 'application/json'
-    init.body = JSON.stringify({
-      app: 'notes',
-      action: typeof body?.action === 'string' ? body.action : '',
-      itemId: typeof body?.notebookId === 'string' ? body.notebookId : undefined,
-      detail: typeof body?.detail === 'string' ? body.detail.slice(0, 120) : undefined,
-    })
-  }
-  try {
-    const reply = await fetch(url, init)
-    return send(res, reply.status, await reply.text())
-  } catch {
-    return send(res, 502, { error: 'Tidal can’t be reached right now.' })
-  }
-}
 
 let summaryBusy = false
 
@@ -330,7 +133,7 @@ function postBytes(url, body, signal) {
     const client = new URL(url).protocol === 'https:' ? https : http
     const call = client.request(
       url,
-      { method: 'POST', headers: { Authorization: `Bearer ${TIDAL_SYNC_KEY}`, 'Content-Type': 'application/json', 'Content-Length': body.length }, signal },
+      { method: 'POST', headers: { Authorization: `Bearer ${config.summaryKey}`, 'Content-Type': 'application/json', 'Content-Length': body.length }, signal },
       (reply) => {
         const parts = []
         let size = 0
@@ -392,7 +195,7 @@ async function readSummary(store, req, res) {
  * reply is ever logged. A failed request writes nothing, so an older summary survives.
  */
 async function summary(store, req, res) {
-  if (!FLASHCARDS_URL || !TIDAL_SYNC_KEY) return send(res, 404, { error: "Summaries aren't set up on this server." })
+  if (!FLASHCARDS_URL || !config.summaryKey) return send(res, 404, { error: "Summaries aren't set up on this server." })
   // Checked before the body is read, so a bad request never has its body buffered.
   const about = summaryQuery(new URL(req.url ?? '/', 'http://notes').searchParams)
   if (!about) return send(res, 400, { error: 'Bad request.' })
@@ -461,23 +264,6 @@ async function summary(store, req, res) {
   }
 }
 
-let tidalDue = Infinity
-
-/** Sync with Tidal after `delay` ms, unless a round is already due sooner. */
-function scheduleTidal(delay) {
-  if (!TIDAL_URL || !TIDAL_SYNC_KEY) return
-  const due = Date.now() + delay
-  if (tidalTimer && due >= tidalDue) return
-  clearTimeout(tidalTimer)
-  tidalDue = due
-  tidalTimer = setTimeout(() => {
-    tidalTimer = null
-    tidalDue = Infinity
-    syncWithTidal().finally(() => scheduleTidal(TIDAL_EVERY))
-  }, delay)
-  tidalTimer.unref?.()
-}
-
 /* ---------- Pictures ---------- */
 
 /**
@@ -527,112 +313,72 @@ async function asset(store, req, res, id) {
 
 /* ---------- Signing in ---------- */
 
-const failures = new Map()
-
-function recentFailures(key) {
-  const cutoff = Date.now() - LOGIN_WINDOW
-  const times = (failures.get(key) ?? []).filter((t) => t > cutoff)
-  if (times.length) failures.set(key, times)
-  else failures.delete(key)
-  return times
+const client = tidalClient({ url: config.tidalUrl, appKey: config.appKey })
+let accounts
+let flow
+try {
+  accounts = await openAccounts(DATA, { adminId: config.adminId, client })
+  flow = flowCookie(await openFlowKey(DATA))
+} catch (err) {
+  console.error(`Sign-ins could not be set up (${err.message}). Nothing was changed; the server will not start.`)
+  process.exit(EX_CONFIG)
 }
+// 30 starts in 15 minutes for each visitor.
+const startLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 30 })
+const authContext = { config, flow, limit: startLimit, client, accounts }
 
-function noteFailure(key) {
-  failures.set(key, [...recentFailures(key), Date.now()])
-}
-
-/** How long this address is timed out for right now, in ms (0 = may try). */
-function lockRemaining(key) {
-  const times = recentFailures(key)
-  if (times.length < LOGIN_SOFT_LIMIT) return 0
-  const over = times.length - LOGIN_SOFT_LIMIT
-  const wait = Math.min(LOCK_CAP, 60_000 * 2 ** over)
-  return Math.max(0, times[times.length - 1] + wait - Date.now())
-}
-
-function waitWords(ms) {
-  const mins = Math.ceil(ms / 60_000)
-  return mins <= 1 ? 'a minute' : `${mins} minutes`
-}
-
-// Forget old failures so the list cannot grow without limit.
-setInterval(() => {
-  for (const key of failures.keys()) recentFailures(key)
-}, LOGIN_WINDOW).unref()
-
-function samePassword(given) {
-  const a = crypto.createHash('sha256').update(String(given)).digest()
-  const b = crypto.createHash('sha256').update(PASSWORD).digest()
-  return crypto.timingSafeEqual(a, b)
-}
-
-async function login(req, res) {
-  const address = addressOf(req)
-  const locked = lockRemaining(address)
-  if (locked > 0 || recentFailures('*').length >= LOGIN_TRIES_OVERALL) {
-    const ms = locked || 60_000
-    return send(
-      res,
-      429,
-      { error: `Too many wrong attempts. Try again in ${waitWords(ms)}.` },
-      { 'Retry-After': String(Math.ceil(ms / 1000)) },
-    )
-  }
-  const body = await readJson(req, 10_000)
-  if (typeof body?.password !== 'string' || !samePassword(body.password)) {
-    noteFailure(address)
-    noteFailure('*')
-    console.log(`Sign-in failed from ${address}`)
-    await new Promise((resolve) => setTimeout(resolve, 400))
-    const after = lockRemaining(address)
-    if (after > 0) {
-      return send(
-        res,
-        429,
-        { error: `Too many wrong attempts. Try again in ${waitWords(after)}.` },
-        { 'Retry-After': String(Math.ceil(after / 1000)) },
-      )
-    }
-    return send(res, 401, { error: 'Wrong password.' })
-  }
-  // A correct sign-in clears this address's record, so earlier mistakes don't count against it.
-  failures.delete(address)
-  const token = crypto.randomBytes(32).toString('base64url')
-  await store.inTurn(async () => {
-    meta.tokens.push({
-      hash: sha(token),
-      device: typeof body.device === 'string' ? body.device.slice(0, 100) : '',
-      created: new Date().toISOString(),
-    })
-    meta.tokens = meta.tokens.slice(-50)
-    await saveMeta()
-  })
-  console.log(`Device signed in from ${address}`)
-  send(res, 200, { token })
-}
-
-function signedIn(req) {
-  const header = String(req.headers.authorization ?? '')
-  return header.startsWith('Bearer ') && tokens.has(sha(header.slice(7)))
+/** The session behind the request, or null. A session that is due a longer life has its cookie renewed on this reply. */
+function sessionFor(req, res) {
+  const who = sessionOf(req, accounts)
+  if (!who) return null
+  if (who.slide) res.setHeader('Set-Cookie', sessionCookie(req, sessionToken(req)))
+  accounts.touch(who.accountId)
+  return who
 }
 
 /* ---------- HTTP ---------- */
 
+const CHANGES = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
 async function api(req, res, route) {
+  // A page on another site must not be able to change anything for a signed-in visitor.
+  if (CHANGES.has(req.method) && !sameOrigin(req)) return send(res, 403, { error: 'Cross-site request refused.' })
   if (route === '/status' && req.method === 'GET') {
     // "folio" (the app's first name) is how the app recognises its server.
-    return send(res, 200, { folio: 2, id: store.id })
+    return send(res, 200, { folio: 2 })
   }
   if (route === '/return' && req.method === 'GET') {
     // Used after signing in to something in front of this server: straight back to the app.
     res.writeHead(302, { Location: '../', 'Cache-Control': 'no-store', ...SECURITY_HEADERS })
     return res.end()
   }
-  if (route === '/login' && req.method === 'POST') {
-    return login(req, res)
+  if (route === '/me' && req.method === 'GET') {
+    const who = sessionFor(req, res)
+    return send(res, 200, { account: who ? accounts.publicAccount(who.accountId) : null, tidalUrl: config.tidalPublicUrl })
   }
-  if (route === '/storage' && req.method === 'GET') {
-    if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
+  if (route === '/logout' && req.method === 'POST') {
+    // This device only; signed in or not, it ends with no cookie.
+    const token = sessionToken(req)
+    if (token) await accounts.endSession(token)
+    return send(res, 200, { ok: true }, { 'Set-Cookie': setCookie(req, SESSION_COOKIE, '', { path: '/', maxAgeSecs: 0 }) })
+  }
+
+  const data =
+    (route === '/storage' && req.method === 'GET') ||
+    (route === '/sync' && req.method === 'POST') ||
+    route.startsWith('/asset/') ||
+    (route === '/summary' && (req.method === 'POST' || req.method === 'GET'))
+  if (!data) return send(res, 404, { error: 'Not found.' })
+
+  const who = sessionFor(req, res)
+  const entry = who && accounts.get(who.accountId)
+  if (!entry) return send(res, 401, { error: 'Sign in first.' })
+  if (entry.status === 'pending') return send(res, 403, { error: 'Your account is waiting for approval.' })
+  if (entry.status !== 'approved') return send(res, 401, { error: 'Sign in first.' })
+  // Each account's own folder comes with the next task. Until then the one store is the admin's, and nobody else is let near it.
+  if (!accounts.isAdmin(who.accountId)) return send(res, 403, { error: 'Your notes are not set up on this server yet.' })
+
+  if (route === '/storage') {
     try {
       // The notes live on their own disk, so this is how full that disk is.
       const fsStat = await fsp.statfs(DATA)
@@ -643,26 +389,14 @@ async function api(req, res, route) {
       return send(res, 500, { error: 'Could not read storage.' })
     }
   }
-  if (route === '/sync' && req.method === 'POST') {
-    if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
+  if (route === '/sync') {
     const body = await readJson(req, MAX_BODY)
     if (!body || typeof body !== 'object') return send(res, 400, { error: 'Bad request.' })
     const reply = await store.inTurn(() => store.sync(body))
     return send(res, reply.status, reply.text)
   }
-  if (route.startsWith('/asset/')) {
-    if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
-    return asset(store, req, res, route.slice('/asset/'.length))
-  }
-  if (route === '/summary' && (req.method === 'POST' || req.method === 'GET')) {
-    if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
-    return req.method === 'GET' ? readSummary(store, req, res) : summary(store, req, res)
-  }
-  if (route === '/tidal' && (req.method === 'GET' || req.method === 'POST')) {
-    if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
-    return tidalTimerProxy(req, res)
-  }
-  send(res, 404, { error: 'Not found.' })
+  if (route.startsWith('/asset/')) return asset(store, req, res, route.slice('/asset/'.length))
+  return req.method === 'GET' ? readSummary(store, req, res) : summary(store, req, res)
 }
 
 async function serveApp(req, res, pathname) {
@@ -719,6 +453,11 @@ async function serveApp(req, res, pathname) {
 
 async function handle(req, res) {
   const { pathname } = new URL(req.url ?? '/', 'http://notes')
+  if (pathname.startsWith('/auth/')) {
+    if (pathname !== '/auth/start' && pathname !== '/auth/callback') return send(res, 404, { error: 'Not found.' })
+    if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed.' }, { Allow: 'GET' })
+    return pathname === '/auth/start' ? authStart(req, res, authContext) : authCallback(req, res, authContext)
+  }
   if (pathname === '/api' || pathname.startsWith('/api/')) return api(req, res, pathname.slice(4))
   return serveApp(req, res, pathname)
 }
@@ -734,7 +473,15 @@ const server = http.createServer((req, res) => {
   })
 })
 
-await openPassword()
+for (const name of ['NOTES_PASSWORD', 'TIDAL_SYNC_KEY']) {
+  if (process.env[name]) {
+    console.warn(
+      name === 'NOTES_PASSWORD'
+        ? 'NOTES_PASSWORD is no longer used: Notes signs in through Tidal.'
+        : 'TIDAL_SYNC_KEY is no longer used: Notes talks to Tidal with TIDAL_APP_KEY.',
+    )
+  }
+}
 
 server.listen(PORT, HOST, () => {
   console.log(`Notes is running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`)
@@ -742,16 +489,12 @@ server.listen(PORT, HOST, () => {
   if (!fs.existsSync(path.join(DIST, 'index.html'))) {
     console.warn(`No built app found in ${DIST}. Run "npm run build" first.`)
   }
-  if (TIDAL_URL && TIDAL_SYNC_KEY) {
-    console.log(`Notebooks stay in step with Tidal's subjects at ${TIDAL_URL}`)
-    scheduleTidal(2000)
-  }
 })
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     server.close()
     // Let a request that is being written finish, then stop.
-    store.inTurn(() => store.close()).finally(() => process.exit(0))
+    Promise.allSettled([store.inTurn(() => store.close()), accounts.flush()]).finally(() => process.exit(0))
   })
 }

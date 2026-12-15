@@ -1,0 +1,197 @@
+/**
+ * Who has signed in to Notes, and the sign-in sessions of their devices.
+ *
+ * Two files in NOTES_DATA, both mode 0600 and written whole with writeAtomic, one after another through a single queue:
+ *   accounts.json  { accounts: { [id]: Entry } }                  what Tidal told us about each account, and its grant
+ *   sessions.json  { sessions: [{ hash, accountId, created, lastSeen }] }   one per signed-in device; only a hash of the token
+ * A session token is 32 random bytes that exist only in the browser's cookie. Every sign-in makes a new one (a token
+ * that came with the request is never reused), so a token planted in someone's browser is never the one they end up with.
+ */
+import crypto from 'node:crypto'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import { writeAtomic, sha } from './store.mjs'
+import { ACCOUNT_ID } from './config.mjs'
+
+export const SESSION_DAYS = 90
+const DAY = 24 * 60 * 60 * 1000
+const SESSION_MS = SESSION_DAYS * DAY
+// A session's lastSeen moves forward at most once a day, so a busy device is not a disk write on every request.
+const SLIDE_AFTER = DAY
+const KEEP_SESSIONS = 50
+const TOUCH_SAVE_EVERY = 60 * 60 * 1000
+const STATUSES = new Set(['pending', 'approved', 'declined'])
+
+/** The JSON in `file`, or `fallback` when there is no such file. A file that is there but is not what it should be stops the start. */
+async function readJson(file, fallback) {
+  let text
+  try {
+    text = await fsp.readFile(file, 'utf8')
+  } catch (err) {
+    if (err.code === 'ENOENT') return fallback
+    throw err
+  }
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new Error(`${path.basename(file)} is not valid JSON; it was not changed.`)
+  }
+}
+
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * @param {string} dataDir NOTES_DATA
+ * @param {{ adminId: string, client?: object, now?: () => number }} options `client` is the Tidal client (used by checkStatus from Task 6)
+ */
+export async function openAccounts(dataDir, { adminId, client, now = Date.now }) {
+  const ACCOUNTS = path.join(dataDir, 'accounts.json')
+  const SESSIONS = path.join(dataDir, 'sessions.json')
+
+  const accounts = new Map()
+  const stored = await readJson(ACCOUNTS, { accounts: {} })
+  for (const [id, entry] of Object.entries(isObject(stored.accounts) ? stored.accounts : {})) {
+    // An id that is not a lowercase UUID is never kept, however it got into the file.
+    if (ACCOUNT_ID.test(id) && isObject(entry)) accounts.set(id, { ended: null, grant: null, ...entry, id })
+  }
+  // Sessions by the hash of their token, oldest first.
+  const sessions = new Map()
+  const storedSessions = await readJson(SESSIONS, { sessions: [] })
+  for (const s of Array.isArray(storedSessions.sessions) ? storedSessions.sessions : []) {
+    if (isObject(s) && typeof s.hash === 'string' && accounts.has(s.accountId)) {
+      sessions.set(s.hash, { hash: s.hash, accountId: s.accountId, created: Number(s.created) || 0, lastSeen: Number(s.lastSeen) || 0 })
+    }
+  }
+
+  // One queue, so two saves never write the same file at once and the last one always holds the newest state.
+  let queue = Promise.resolve()
+  const lastSaved = new Map()
+  function save({ accountsToo = true, sessionsToo = true } = {}) {
+    const job = queue.then(async () => {
+      if (accountsToo) await writeAtomic(ACCOUNTS, JSON.stringify({ accounts: Object.fromEntries(accounts) }, null, 2))
+      if (sessionsToo) await writeAtomic(SESSIONS, JSON.stringify({ sessions: [...sessions.values()] }, null, 2))
+    })
+    queue = job.catch(() => {})
+    return job
+  }
+
+  function dropSessionsOf(id) {
+    for (const [hash, s] of sessions) if (s.accountId === id) sessions.delete(hash)
+  }
+
+  const self = {
+    get: (id) => accounts.get(id),
+
+    /** Keeps the account and its grant and starts a session for this device; returns the session's token. */
+    async signedIn({ account, grant }) {
+      if (!ACCOUNT_ID.test(String(account?.id))) throw new TypeError('The account id is not a lowercase UUID.')
+      if (!STATUSES.has(account.status)) throw new TypeError('The account status is not known.')
+      const at = now()
+      // The token reply is the sign-in check, so the account counts as checked now.
+      accounts.set(account.id, {
+        id: account.id,
+        username: String(account.username),
+        displayName: String(account.displayName),
+        status: account.status,
+        grant,
+        checkedAt: at,
+        lastUsedAt: at,
+        ended: null,
+      })
+      lastSaved.set(account.id, at)
+      const token = crypto.randomBytes(32).toString('base64url')
+      sessions.set(sha(token), { hash: sha(token), accountId: account.id, created: at, lastSeen: at })
+      // The newest 50 of this account's sessions stay.
+      const mine = [...sessions.values()].filter((s) => s.accountId === account.id)
+      for (const old of mine.slice(0, Math.max(0, mine.length - KEEP_SESSIONS))) sessions.delete(old.hash)
+      await save()
+      return token
+    },
+
+    /** Who this token belongs to, or null. `slide` is true when the session was last seen over a day ago (now saved), so the cookie should be renewed. */
+    session(token) {
+      if (typeof token !== 'string' || token === '') return null
+      const hash = sha(token)
+      const s = sessions.get(hash)
+      if (!s) return null
+      const at = now()
+      const entry = accounts.get(s.accountId)
+      if (!entry || entry.ended) return null
+      if (at - s.lastSeen > SESSION_MS) {
+        sessions.delete(hash)
+        save({ accountsToo: false }).catch((err) => console.error(err))
+        return null
+      }
+      let slide = false
+      if (at - s.lastSeen > SLIDE_AFTER) {
+        s.lastSeen = at
+        slide = true
+        save({ accountsToo: false }).catch((err) => console.error(err))
+      }
+      return { accountId: s.accountId, slide }
+    },
+
+    /** Ends one device's session. */
+    async endSession(token) {
+      if (typeof token !== 'string' || !sessions.delete(sha(token))) return
+      await save({ accountsToo: false })
+    },
+
+    /** Tidal has ended this account's grant: every session of it ends, and the entry says why. */
+    async endAccount(id, reason) {
+      const entry = accounts.get(id)
+      if (!entry) return
+      entry.ended = { reason, at: now() }
+      entry.grant = null
+      dropSessionsOf(id)
+      await save()
+    },
+
+    /** Removes the account and its sessions altogether (a deleted account). */
+    async forget(id) {
+      const had = accounts.delete(id)
+      lastSaved.delete(id)
+      dropSessionsOf(id)
+      if (had) await save()
+    },
+
+    /** Asks Tidal whether the account is still allowed. Task 6 fills this in. */
+    async checkStatus() {},
+
+    /** Notes that the account was used. Saved at most once an hour. */
+    touch(id) {
+      const entry = accounts.get(id)
+      if (!entry) return
+      const at = now()
+      entry.lastUsedAt = at
+      if (at - (lastSaved.get(id) ?? 0) < TOUCH_SAVE_EVERY) return
+      lastSaved.set(id, at)
+      save({ sessionsToo: false }).catch((err) => console.error(err))
+    },
+
+    /** Accounts that can still be asked about: signed in, not ended, with a grant and a session that has not run out. */
+    active(at = now()) {
+      const live = new Set()
+      for (const s of sessions.values()) if (at - s.lastSeen <= SESSION_MS) live.add(s.accountId)
+      return [...accounts.values()].filter((entry) => !entry.ended && entry.grant && live.has(entry.id))
+    },
+
+    /** Resolves when every save so far has been written; the server waits for it before it exits. */
+    flush: () => queue,
+
+    isAdmin: (id) => id === adminId,
+
+    publicAccount(id) {
+      const entry = accounts.get(id)
+      if (!entry) return null
+      return {
+        id: entry.id,
+        username: entry.username,
+        displayName: entry.displayName,
+        status: entry.status,
+        role: id === adminId ? 'admin' : 'user',
+      }
+    },
+  }
+  return self
+}

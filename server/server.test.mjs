@@ -1,29 +1,30 @@
-// Starts the real Notes server (and, for the folder tests, the real Tidal server) as child processes on
-// free ports with temporary data, and checks how folders reach Tidal and how Tidal changes come back.
-// The Tidal server is ../tidal/server/server.mjs, or the file named in TIDAL_SERVER. Without it the five
-// folder tests are skipped and the rest still run.
+// Starts the real Notes server as a child process on a free port with temporary data, against the fake Tidal, signed in
+// as the admin, and checks the summary and picture routes. (The folder tests that used the real Tidal come back on the
+// fake in the task that puts the Tidal rounds back.)
 // Run with: npm run test:server
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import http from 'node:http'
 import net from 'node:net'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { startFakeTidal } from './testing/fake-tidal.mjs'
+import { ADMIN_ID, startNotes as startNotesRig, signInAs } from './testing/rig.mjs'
 
-const HERE = path.dirname(fileURLToPath(import.meta.url))
-const NOTES_SERVER = path.join(HERE, 'server.mjs')
-const TIDAL_SERVER = process.env.TIDAL_SERVER ?? path.resolve(HERE, '../../tidal/server/server.mjs')
-const tidalAvailable = fs.existsSync(TIDAL_SERVER)
-// Skip, never fail, where the tidal repo isn't beside this one (a CI run, a fresh clone).
-const needsTidal = { skip: !tidalAvailable && `the Tidal server file is not at ${TIDAL_SERVER}` }
-const PASSWORD = 'test-password-1'
-const SYNC_KEY = 'k'.repeat(40)
+const SUMMARY_KEY = 's'.repeat(40)
 const DEVICE = 'test-device'
 const T = 1_700_000_000_000
+
+let tidal
+before(async () => {
+  tidal = await startFakeTidal()
+  tidal.addAccount({ id: ADMIN_ID, username: 'nathaniel', displayName: 'Nathaniel', role: 'admin' })
+})
+after(async () => {
+  await tidal?.close()
+})
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -48,285 +49,9 @@ function freePort() {
   })
 }
 
-/** Runs a server script until `ready` shows in its output. */
-async function launch(script, env, ready) {
-  const child = spawn(process.execPath, [script], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
-  let output = ''
-  child.stderr.on('data', (d) => (output += d))
-  await new Promise((resolve, reject) => {
-    child.on('exit', (code) => reject(new Error(`${path.basename(script)} exited early (${code}): ${output}`)))
-    child.stdout.on('data', (d) => {
-      output += d
-      if (output.includes(ready)) resolve()
-    })
-  })
-  return child
-}
-
-const stopChild = (child) =>
-  new Promise((resolve) => {
-    child.on('exit', resolve)
-    child.kill('SIGTERM')
-  })
-
-/** Sits between Notes and Tidal and writes down each subject round, so a test can wait for one. */
-async function startRecorder(target) {
-  const rounds = []
-  const server = http.createServer(async (req, res) => {
-    const chunks = []
-    for await (const c of req) chunks.push(c)
-    const body = Buffer.concat(chunks)
-    const upstream = await fetch(target + req.url, { method: req.method, headers: req.headers, body: req.method === 'GET' ? undefined : body })
-    const reply = Buffer.from(await upstream.arrayBuffer())
-    if (req.url === '/internal/reconcile/notes') {
-      rounds.push({ sent: JSON.parse(body.toString()), reply: JSON.parse(reply.toString()) })
-    }
-    res.writeHead(upstream.status, { 'Content-Type': 'application/json' })
-    res.end(reply)
-  })
-  await new Promise((r) => server.listen(0, '127.0.0.1', r))
-  return { url: `http://127.0.0.1:${server.address().port}`, rounds, close: () => new Promise((r) => server.close(r)) }
-}
-
-/** One Tidal, one Notes, and the calls a test needs, all on temporary data. */
-async function startRig() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-server-test-'))
-  const tidalPort = await freePort()
-  const tidal = await launch(
-    TIDAL_SERVER,
-    { TIDAL_DATA: path.join(dir, 'tidal'), TIDAL_PASSWORD: PASSWORD, TIDAL_SYNC_KEY: SYNC_KEY, PORT: String(tidalPort), HOST: '127.0.0.1' },
-    'Tidal is running',
-  )
-  const tidalBase = `http://127.0.0.1:${tidalPort}`
-  const recorder = await startRecorder(tidalBase)
-  fs.mkdirSync(path.join(dir, 'dist'))
-  const notesPort = await freePort()
-  const notes = await launch(
-    NOTES_SERVER,
-    {
-      NOTES_PASSWORD: PASSWORD,
-      TIDAL_ADMIN_ACCOUNT_ID: '3f2c9a10-7b1e-4d55-9c3a-0a1b2c3d4e5f',
-      NOTES_DATA: path.join(dir, 'notes'),
-      NOTES_DIST: path.join(dir, 'dist'),
-      TIDAL_URL: recorder.url,
-      TIDAL_SYNC_KEY: SYNC_KEY,
-      PORT: String(notesPort),
-      HOST: '127.0.0.1',
-    },
-    'Notes is running',
-  )
-  const notesBase = `http://127.0.0.1:${notesPort}`
-
-  const login = async (base, password = PASSWORD) =>
-    fetch(`${base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) })
-  const token = (await (await login(notesBase)).json()).token
-  const tidalCookie = (await login(tidalBase)).headers.get('set-cookie').split(';')[0]
-
-  async function tidalApi(method, route, body) {
-    const res = await fetch(`${tidalBase}/api${route}`, {
-      method,
-      headers: { 'Content-Type': 'application/json', Cookie: tidalCookie },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    })
-    return res.json()
-  }
-  const subjects = async () => (await tidalApi('GET', '/state')).subjects.filter((s) => !s.deletedAt)
-
-  async function sync(changes = [], since = 0, device = DEVICE) {
-    const res = await fetch(`${notesBase}/api/sync`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ since, device, changes }),
-    })
-    assert.equal(res.status, 200)
-    return res.json()
-  }
-  const change = (kind, id, data) => ({ kind, id, updatedAt: data?.updatedAt ?? T, deleted: data == null, data })
-
-  /** Every record the server holds, newest version of each: { 'notebook:id': data | null }. */
-  async function records() {
-    const out = {}
-    for (const c of (await sync()).changes) out[`${c.kind}:${c.id}`] = c.deleted ? null : c.data
-    return out
-  }
-
-  return {
-    sync,
-    records,
-    subjects,
-    tidalApi,
-    rounds: recorder.rounds,
-    notebook: (id, name, parentId, extra = {}) =>
-      change('notebook', id, { id, name, color: '#2f5bd7', createdAt: T, updatedAt: T, ...(parentId === undefined ? {} : { parentId }), ...extra }),
-    note: (id, notebookId, extra = {}) =>
-      change('note', id, { meta: { id, notebookId, title: id, text: '', createdAt: T, updatedAt: T, trashedAt: null, ...extra }, content: '' }),
-    deleted: (kind, id) => change(kind, id, null),
-    /** Sending a notebook again, unchanged, makes the server ask Tidal soon instead of in 15 seconds. */
-    nudge: (nb) => sync([nb]),
-    async stop() {
-      await stopChild(notes)
-      await recorder.close()
-      await stopChild(tidal)
-      fs.rmSync(dir, { recursive: true, force: true })
-    },
-  }
-}
-
-let rig
-before(async () => {
-  if (tidalAvailable) rig = await startRig()
-})
-after(async () => {
-  await rig?.stop()
-})
-
-// Notebooks used by every test below; each test uses its own ids so they can share the servers.
-const lastRoundWith = (id) => [...rig.rounds].reverse().find((r) => r.sent.items.some((i) => i.id === id))
-const live = async () => (await rig.subjects()).map((s) => s.name).sort()
-
 test('the settings at the top of the server say where summaries are kept', () => {
   const source = fs.readFileSync(fileURLToPath(new URL('./server.mjs', import.meta.url)), 'utf8')
   assert.match(source, /each summary is kept as a file in NOTES_DATA\/summaries/)
-})
-
-test('subfolder never becomes a subject', needsTidal, async () => {
-  const maths = rig.notebook('sf-maths', 'Maths Sf')
-  const algebra = rig.notebook('sf-algebra', 'Algebra Sf', 'sf-maths')
-  const linear = rig.notebook('sf-linear', 'Linear Sf', 'sf-algebra')
-  const orphan = rig.notebook('sf-orphan', 'Orphan Sf', 'sf-gone')
-  // Templates is skipped only at the top level: inside a subject it is an ordinary folder.
-  const templates = rig.notebook('sf-templates', 'Templates')
-  const innerTemplates = rig.notebook('sf-inner', 'Templates', 'sf-maths')
-  await rig.sync([maths, algebra, linear, orphan, templates, innerTemplates])
-
-  const round = await until('a round carrying the folders', () => {
-    const r = lastRoundWith('sf-linear')
-    return r && r.sent.items.some((i) => i.id === 'sf-inner') ? r : null
-  })
-  const flag = (id) => round.sent.items.find((i) => i.id === id)?.topLevel
-  assert.equal(flag('sf-maths'), true)
-  assert.equal(flag('sf-algebra'), false)
-  assert.equal(flag('sf-linear'), false)
-  assert.equal(flag('sf-orphan'), false, 'a subfolder with a missing parent is still not a subject')
-  assert.equal(flag('sf-inner'), false)
-  assert.equal(flag('sf-templates'), undefined, 'the top-level Templates notebook is not sent')
-
-  await until('Maths Sf as a subject', async () => (await live()).includes('Maths Sf'))
-  const names = await live()
-  for (const n of ['Algebra Sf', 'Linear Sf', 'Orphan Sf', 'Templates']) assert.ok(!names.includes(n), `${n} is not a subject`)
-})
-
-test('removing a subject trashes notes in its subfolders', needsTidal, async () => {
-  const batch = [
-    rig.notebook('rm-maths', 'Maths Rm'),
-    rig.notebook('rm-algebra', 'Algebra Rm', 'rm-maths'),
-    rig.notebook('rm-linear', 'Linear Rm', 'rm-algebra'),
-    rig.notebook('rm-art', 'Art Rm'),
-    // Junk that loops must not hang the walk, and is not touched.
-    rig.notebook('rm-loop-a', 'Loop A', 'rm-loop-b'),
-    rig.notebook('rm-loop-b', 'Loop B', 'rm-loop-a'),
-    rig.note('rm-n1', 'rm-maths'),
-    rig.note('rm-n2', 'rm-algebra'),
-    rig.note('rm-n3', 'rm-linear'),
-    rig.note('rm-n4', 'rm-art'),
-    rig.note('rm-n5', 'rm-algebra', { trashedAt: T + 7, updatedAt: T + 7 }),
-    rig.note('rm-n6', 'rm-loop-a'),
-  ]
-  await rig.sync(batch)
-  const subject = await until('Maths Rm as a subject', async () => (await rig.subjects()).find((s) => s.name === 'Maths Rm'))
-  await rig.tidalApi('DELETE', `/subjects/${subject.id}`)
-  await rig.nudge(batch[3])
-
-  await until('Maths Rm removed from Notes', async () => (await rig.records())['notebook:rm-maths'] === null)
-  const records = await rig.records()
-  assert.equal(records['notebook:rm-algebra'], null, 'subfolder tombstoned')
-  assert.equal(records['notebook:rm-linear'], null, 'nested subfolder tombstoned')
-  assert.ok(records['notebook:rm-art'], 'another subject is untouched')
-  assert.ok(records['notebook:rm-loop-a'] && records['notebook:rm-loop-b'], 'unrelated folders are untouched')
-  const trashed = (id) => records[`note:${id}`].meta.trashedAt
-  for (const id of ['rm-n1', 'rm-n2', 'rm-n3']) assert.ok(trashed(id) > T + 7, `${id} is in the Trash`)
-  assert.equal(trashed('rm-n4'), null)
-  assert.equal(trashed('rm-n5'), T + 7, 'a note already in the Trash is left as it was')
-  assert.equal(trashed('rm-n6'), null)
-  assert.ok(!(await live()).includes('Maths Rm'))
-})
-
-test('an update keeps parentId', needsTidal, async () => {
-  // Tidal renames a subject: the notebook record is rewritten, and nothing else about it or its subfolders changes.
-  const batch = [
-    rig.notebook('up-maths', 'Maths Up', null),
-    rig.notebook('up-algebra', 'Algebra Up', 'up-maths'),
-    rig.notebook('up-art', 'Art Up'),
-  ]
-  await rig.sync(batch)
-  const subject = await until('Maths Up as a subject', async () => (await rig.subjects()).find((s) => s.name === 'Maths Up'))
-  await rig.tidalApi('PATCH', `/subjects/${subject.id}`, { name: 'Mathematics Up' })
-  await rig.nudge(batch[2])
-
-  const records = await until('the rename in Notes', async () => {
-    const r = await rig.records()
-    return r['notebook:up-maths']?.name === 'Mathematics Up' ? r : null
-  })
-  assert.equal(records['notebook:up-maths'].parentId, null, 'the record keeps its parentId')
-  assert.equal(records['notebook:up-algebra'].parentId, 'up-maths')
-  assert.equal(records['notebook:up-algebra'].name, 'Algebra Up')
-})
-
-test('deleting a subfolder never deletes a subject', needsTidal, async () => {
-  const maths = rig.notebook('dl-maths', 'Maths Dl')
-  const algebra = rig.notebook('dl-algebra', 'Algebra Dl', 'dl-maths')
-  await rig.sync([maths, algebra, rig.note('dl-n1', 'dl-algebra')])
-  await until('Maths Dl as a subject', async () => (await live()).includes('Maths Dl'))
-
-  // The subfolder is deleted on a device. Its tombstone goes to Tidal, which has never linked it.
-  await rig.sync([rig.deleted('notebook', 'dl-algebra')])
-  const round = await until('a round with the tombstone', () =>
-    rig.rounds.find((r) => r.sent.deleted.includes('dl-algebra') && r.sent.items.some((i) => i.id === 'dl-maths')),
-  )
-  assert.deepEqual(round.reply.actions.remove, [], 'Tidal asks for nothing to be removed')
-  assert.ok((await live()).includes('Maths Dl'), 'the subject is still there')
-  assert.ok((await rig.records())['notebook:dl-maths'], 'and so is its folder')
-})
-
-test('two devices: folder moves and subtree deletes cross in any order and no note is lost', needsTidal, async () => {
-  const at = (n) => T + n
-  const pieces = (r) => Object.fromEntries(r.accepted.map((a) => [`${a.kind}:${a.id}`, a.seq]))
-  const nb = (id, parentId, updatedAt = T) => rig.notebook(id, id, parentId, { updatedAt })
-  const tomb = (kind, id, base) => ({ ...rig.deleted(kind, id), base, updatedAt: at(50) })
-  const based = (change, base) => ({ ...change, base })
-  const trashedNote = (id, notebookId, base) => based(rig.note(id, notebookId, { trashedAt: at(55), updatedAt: at(55) }), base)
-  const sync = rig.sync
-  const notesAlive = (records, ...ids) => {
-    for (const id of ids) assert.ok(records[`note:${id}`], `note ${id} still exists`)
-  }
-
-  // 1. Offline, A moves folder x (and note m) into p; before that reaches the server, B deleted p.
-  let seq = pieces(await sync([nb('td-p'), nb('td-q'), nb('td-x', 'td-q'), rig.note('td-n', 'td-x'), rig.note('td-m', 'td-q')], 0, 'A'))
-  await sync([tomb('notebook', 'td-p', seq['notebook:td-p'])], 0, 'B')
-  await sync([based(nb('td-x', 'td-p', at(60)), seq['notebook:td-x']), based(rig.note('td-m', 'td-p', { updatedAt: at(60) }), seq['note:td-m'])], 0, 'A')
-  let records = await rig.records()
-  assert.equal(records['notebook:td-p'], null)
-  assert.equal(records['notebook:td-x'].parentId, 'td-p', 'the move is kept; the folder shows under Unfiled')
-  assert.equal(records['note:td-m'].meta.notebookId, 'td-p', 'the note keeps its folder id and shows under Unfiled')
-  notesAlive(records, 'td-n', 'td-m')
-
-  // 2. B deletes d and its subfolder x2 (trashing n2) before A's offline move of x2 to e arrives.
-  seq = pieces(await sync([nb('td-d'), nb('td-e'), nb('td-x2', 'td-d'), rig.note('td-n2', 'td-x2')], 0, 'A'))
-  await sync([tomb('notebook', 'td-d', seq['notebook:td-d']), tomb('notebook', 'td-x2', seq['notebook:td-x2']), trashedNote('td-n2', 'td-x2', seq['note:td-n2'])], 0, 'B')
-  const late = await sync([based(nb('td-x2', 'td-e', at(60)), seq['notebook:td-x2'])], 0, 'A')
-  assert.deepEqual(late.accepted, [], "the move on a deleted folder isn't accepted")
-  records = await rig.records()
-  assert.equal(records['notebook:td-x2'], null)
-  assert.ok(records['note:td-n2'].meta.trashedAt, 'the note is in the Trash, where it can be restored')
-
-  // 3. A's move of x3 to g lands first; B's stale delete of f and x3 arrives after.
-  seq = pieces(await sync([nb('td-f'), nb('td-g'), nb('td-x3', 'td-f'), rig.note('td-n3', 'td-x3')], 0, 'A'))
-  await sync([based(nb('td-x3', 'td-g', at(60)), seq['notebook:td-x3'])], 0, 'A')
-  await sync([tomb('notebook', 'td-f', seq['notebook:td-f']), tomb('notebook', 'td-x3', seq['notebook:td-x3']), trashedNote('td-n3', 'td-x3', seq['note:td-n3'])], 0, 'B')
-  records = await rig.records()
-  assert.equal(records['notebook:td-f'], null)
-  assert.equal(records['notebook:td-x3']?.parentId, 'td-g', 'the moved folder survives the stale delete')
-  notesAlive(records, 'td-n3')
 })
 
 /* ---------- Summaries (POST /api/summary, forwarded to GetFlashed) ---------- */
@@ -367,40 +92,26 @@ const answer = (status, body) => (req, res) => {
 /** A valid query for POST /api/summary: the note, the hash of its text, and the pictures read and in the note. */
 const QUERY = 'note=n1&hash=abcd1234&read=0&total=0'
 
-/** A lone Notes server for the summary route. `env` can set or remove FLASHCARDS_URL and the rest. */
+/** A lone Notes server for the summary route, signed in as the admin. `env` can set or remove FLASHCARDS_URL and the rest. */
 async function startNotes(env = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-summary-test-'))
-  fs.mkdirSync(path.join(dir, 'dist'))
-  const port = await freePort()
-  const child = spawn(process.execPath, [NOTES_SERVER], {
-    env: {
-      ...process.env,
-      NOTES_PASSWORD: PASSWORD,
-      TIDAL_ADMIN_ACCOUNT_ID: '3f2c9a10-7b1e-4d55-9c3a-0a1b2c3d4e5f',
-      NOTES_DATA: path.join(dir, 'notes'),
-      NOTES_DIST: path.join(dir, 'dist'),
-      TIDAL_SYNC_KEY: SYNC_KEY,
-      PORT: String(port),
-      HOST: '127.0.0.1',
-      ...env,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  let output = ''
-  child.stdout.on('data', (d) => (output += d))
-  child.stderr.on('data', (d) => (output += d))
-  await until('Notes to start', () => output.includes('Notes is running'), 10_000)
-  const base = `http://127.0.0.1:${port}`
-  const token = (
-    await (await fetch(`${base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: PASSWORD }) })).json()
-  ).token
+  const server = await startNotesRig(env, { tidal })
+  let cookie
+  try {
+    cookie = await signInAs(server, tidal, ADMIN_ID)
+  } catch (err) {
+    await server.stop()
+    throw err
+  }
+  const { base } = server
+  const child = { pid: server.pid }
+  const output = server.output
 
   /** Posts with node:http so a big body is sent as one Buffer; returns { status, json } or { error }. */
   function post(body, { signedIn = true, type = 'application/json', query = QUERY } = {}) {
     return new Promise((resolve) => {
       const req = http.request(
         `${base}/api/summary?${query}`,
-        { method: 'POST', headers: { 'Content-Type': type, 'Content-Length': body.length, ...(signedIn ? { Authorization: `Bearer ${token}` } : {}) } },
+        { method: 'POST', headers: { 'Content-Type': type, 'Content-Length': body.length, ...(signedIn ? { Cookie: cookie } : {}) } },
         async (res) => {
           const chunks = []
           for await (const c of res) chunks.push(c)
@@ -419,7 +130,7 @@ async function startNotes(env = {}) {
 
   /** GET /api/summary?note=...; returns { status, json }. */
   async function get(note, { signedIn = true } = {}) {
-    const res = await fetch(`${base}/api/summary?note=${encodeURIComponent(note)}`, { headers: signedIn ? { Authorization: `Bearer ${token}` } : {} })
+    const res = await fetch(`${base}/api/summary?note=${encodeURIComponent(note)}`, { headers: signedIn ? { Cookie: cookie } : {} })
     return { status: res.status, json: await res.json().catch(() => null) }
   }
 
@@ -427,7 +138,7 @@ async function startNotes(env = {}) {
   async function sync(changes) {
     const res = await fetch(`${base}/api/sync`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: JSON.stringify({ since: 0, device: DEVICE, changes }),
     })
     return { status: res.status, json: await res.json() }
@@ -441,18 +152,15 @@ async function startNotes(env = {}) {
 
   return {
     base,
-    token,
+    cookie,
     post,
     get,
     sync,
-    summaries: path.join(dir, 'notes', 'accounts', '3f2c9a10-7b1e-4d55-9c3a-0a1b2c3d4e5f', 'summaries'),
+    summaries: path.join(server.dataDir, 'accounts', ADMIN_ID, 'summaries'),
     rss,
     pid: child.pid,
-    output: () => output,
-    async stop() {
-      await stopChild(child)
-      fs.rmSync(dir, { recursive: true, force: true })
-    },
+    output,
+    stop: () => server.stop(),
   }
 }
 
@@ -478,8 +186,8 @@ test('summary: signed out gets 401 and the upstream is never called', async () =
   }
 })
 
-test("summary: not set up gets 404, with no FLASHCARDS_URL or with no TIDAL_SYNC_KEY", async () => {
-  for (const env of [{ FLASHCARDS_URL: '' }, { FLASHCARDS_URL: 'http://127.0.0.1:9', TIDAL_SYNC_KEY: '' }]) {
+test('summary: not set up gets 404, with no FLASHCARDS_URL or with no SUMMARY_KEY', async () => {
+  for (const env of [{ FLASHCARDS_URL: '' }, { FLASHCARDS_URL: 'http://127.0.0.1:9', SUMMARY_KEY: '' }]) {
     const notes = await startNotes(env)
     try {
       const res = await notes.post(summaryBody())
@@ -509,7 +217,7 @@ test('summary: the same bytes go upstream with the key, and errors come back unc
     const call = gf.seen[0]
     assert.equal(call.method, 'POST')
     assert.equal(call.url, '/internal/ai/summary')
-    assert.equal(call.headers.authorization, `Bearer ${SYNC_KEY}`)
+    assert.equal(call.headers.authorization, `Bearer ${SUMMARY_KEY}`)
     assert.match(call.headers['content-type'], /^application\/json/)
     assert.ok(call.body.equals(body), 'the body is forwarded byte for byte')
 
@@ -544,7 +252,7 @@ test('summary: over 10 MB gets 413 and the slot is freed', async () => {
     // A real fetch with a stated length: the answer is a readable 413 with a message.
     const res = await fetch(`${notes.base}/api/summary?${QUERY}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${notes.token}` },
+      headers: { 'Content-Type': 'application/json', Cookie: notes.cookie },
       body: bigSummaryBody(10 * MB + 1024),
     })
     assert.equal(res.status, 413)
@@ -565,7 +273,7 @@ test('summary: over 10 MB gets 413 and the slot is freed', async () => {
     await assert.rejects(
       fetch(`${notes.base}/api/summary?${QUERY}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${notes.token}` },
+        headers: { 'Content-Type': 'application/json', Cookie: notes.cookie },
         body: chunked,
         duplex: 'half',
       }),
@@ -663,7 +371,7 @@ test('summary: a browser disconnect aborts the upstream call and frees the slot'
     const body = summaryBody()
     const req = http.request(`${notes.base}/api/summary?${QUERY}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': body.length, Authorization: `Bearer ${notes.token}` },
+      headers: { 'Content-Type': 'application/json', 'Content-Length': body.length, Cookie: notes.cookie },
     })
     req.on('error', () => {})
     req.end(body)
@@ -679,7 +387,7 @@ test('summary: a browser disconnect aborts the upstream call and frees the slot'
     // A browser that goes away halfway through the upload frees the slot too.
     const partial = http.request(`${notes.base}/api/summary?${QUERY}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': 5000, Authorization: `Bearer ${notes.token}` },
+      headers: { 'Content-Type': 'application/json', 'Content-Length': 5000, Cookie: notes.cookie },
     })
     partial.on('error', () => {})
     partial.write('{"title":')
@@ -707,7 +415,7 @@ test("a summary in progress doesn't delay sync", async () => {
     const note = { kind: 'note', id: 'sum-n', updatedAt: T, deleted: false, data: { meta: { id: 'sum-n', notebookId: 'x', title: 't', text: '', createdAt: T, updatedAt: T, trashedAt: null }, content: '' } }
     const res = await fetch(`${notes.base}/api/sync`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${notes.token}` },
+      headers: { 'Content-Type': 'application/json', Cookie: notes.cookie },
       body: JSON.stringify({ since: 0, device: DEVICE, changes: [note] }),
     })
     assert.equal(res.status, 200)
@@ -736,7 +444,7 @@ test('summary: no logging of the body, the title, the text or the reply', async 
     await sleep(200)
     for (const n of [notes, dead]) {
       const out = n.output()
-      for (const secret of ['TITLE-SECRET', 'TEXT-SECRET', 'IMAGE-SECRET', 'REPLY-SECRET', 'Mitochondria', SYNC_KEY]) {
+      for (const secret of ['TITLE-SECRET', 'TEXT-SECRET', 'IMAGE-SECRET', 'REPLY-SECRET', 'Mitochondria', SUMMARY_KEY]) {
         assert.ok(!out.includes(secret), `the log does not contain ${secret}`)
       }
     }
@@ -783,7 +491,7 @@ test('pictures still upload whole, with a stated length and with a chunked body'
     const upload = (bytes, chunked) =>
       fetch(`${notes.base}/api/asset/${crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 40)}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${notes.token}` },
+        headers: { 'Content-Type': 'image/png', Cookie: notes.cookie },
         // A stream body has no length, so it is sent chunked.
         ...(chunked ? { body: new ReadableStream({ start: (c) => (c.enqueue(bytes.subarray(0, 1000)), c.enqueue(bytes.subarray(1000)), c.close()) }), duplex: 'half' } : { body: bytes }),
       })
@@ -791,7 +499,7 @@ test('pictures still upload whole, with a stated length and with a chunked body'
       const bytes = crypto.randomBytes(300_000)
       const put = await upload(bytes, chunked)
       assert.equal(put.status, 201, `chunked: ${chunked}`)
-      const got = await fetch(put.url, { headers: { Authorization: `Bearer ${notes.token}` } })
+      const got = await fetch(put.url, { headers: { Cookie: notes.cookie } })
       assert.ok(Buffer.from(await got.arrayBuffer()).equals(bytes))
     }
   } finally {
@@ -808,7 +516,7 @@ test('summary: a stalled upload frees the slot at its own deadline', async () =>
     // Declares 10 MB, sends 9 bytes, then holds the connection open.
     const started = Date.now()
     socket.write(
-      `POST /api/summary?${QUERY} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: ${10 * MB - 4096}\r\nAuthorization: Bearer ${notes.token}\r\n\r\n{"title":`,
+      `POST /api/summary?${QUERY} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: ${10 * MB - 4096}\r\nCookie: ${notes.cookie}\r\n\r\n{"title":`,
     )
     await sleep(300)
     assert.equal((await notes.post(summaryBody())).status, 429, 'the stalled upload holds the slot')
@@ -1004,7 +712,7 @@ test('summary: a bad query gets 400 before the body is read', async () => {
       const params = new URLSearchParams()
       for (const [k, v] of Object.entries({ ...good, ...change })) if (v !== null) params.set(k, v)
       // The head promises 5000 bytes and none follow: the answer comes without waiting for them.
-      const head = `POST /api/summary?${params} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 5000\r\nAuthorization: Bearer ${notes.token}\r\n`
+      const head = `POST /api/summary?${params} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 5000\r\nCookie: ${notes.cookie}\r\n`
       assert.equal(await rawRequest(notes.base, head, [], { wait: 150 }), 400, JSON.stringify(change))
     }
     // The longest allowed note id still works.
@@ -1147,8 +855,8 @@ test('a picture whose upload is cut off, or whose length is wrong, is not stored
     const whole = crypto.randomBytes(1000)
     const id = crypto.createHash('sha256').update(whole).digest('hex').slice(0, 40)
     const head = (length) =>
-      `PUT /api/asset/${id} HTTP/1.1\r\nHost: x\r\nContent-Type: image/png\r\nContent-Length: ${length}\r\nAuthorization: Bearer ${notes.token}\r\n`
-    const stored = async () => (await fetch(`${notes.base}/api/asset/${id}`, { headers: { Authorization: `Bearer ${notes.token}` } })).status
+      `PUT /api/asset/${id} HTTP/1.1\r\nHost: x\r\nContent-Type: image/png\r\nContent-Length: ${length}\r\nCookie: ${notes.cookie}\r\n`
+    const stored = async () => (await fetch(`${notes.base}/api/asset/${id}`, { headers: { Cookie: notes.cookie } })).status
 
     // 1. The connection drops halfway through.
     await rawRequest(notes.base, head(1000), [whole.subarray(0, 500)])
@@ -1163,84 +871,11 @@ test('a picture whose upload is cut off, or whose length is wrong, is not stored
     // The same picture sent properly is stored, so the 404s above were not a broken route.
     const put = await fetch(`${notes.base}/api/asset/${id}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${notes.token}` },
+      headers: { 'Content-Type': 'image/png', Cookie: notes.cookie },
       body: whole,
     })
     assert.equal(put.status, 201)
     assert.equal(await stored(), 200)
-  } finally {
-    await notes.stop()
-  }
-})
-
-/* ---------- Signing in: who counts as the visitor ---------- */
-
-/**
- * One try at signing in; resolves to the status. `from` is the address the connection is made from, and
- * `as` is what the cf-connecting-ip header claims. The tunnel runs on the server's own machine and sets
- * that header to the real visitor, so only a connection from that machine is believed about it.
- */
-function tryPassword(base, password, { from, as } = {}) {
-  const body = JSON.stringify({ password })
-  return new Promise((resolve, reject) => {
-    const req = http.request(
-      `${base}/api/login`,
-      {
-        method: 'POST',
-        localAddress: from,
-        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...(as ? { 'cf-connecting-ip': as } : {}) },
-      },
-      async (res) => {
-        for await (const chunk of res) void chunk
-        resolve(res.statusCode)
-      },
-    )
-    req.on('error', reject)
-    req.end(body)
-  })
-}
-
-test('sign-in timeout: a connection from elsewhere cannot name a new visitor each try', async (t) => {
-  const notes = await startNotes()
-  try {
-    // 127.0.0.2 stands in for someone on the LAN: it is not the tunnel's address (127.0.0.1) or the server's own.
-    const statuses = []
-    try {
-      for (let i = 1; i <= 7; i++) statuses.push(await tryPassword(notes.base, 'wrong password', { from: '127.0.0.2', as: `198.51.100.${i}` }))
-    } catch (err) {
-      if (err.code === 'EADDRNOTAVAIL') return t.skip('this machine cannot connect from 127.0.0.2')
-      throw err
-    }
-    // The fifth wrong try is the one that starts the timeout, so it is answered 429 already.
-    assert.deepEqual(statuses, [401, 401, 401, 401, 429, 429, 429], 'the header is ignored, so five tries start the timeout')
-  } finally {
-    await notes.stop()
-  }
-})
-
-test('sign-in timeout: through the tunnel each visitor is timed out on their own', async () => {
-  const notes = await startNotes()
-  try {
-    for (let i = 0; i < 4; i++) assert.equal(await tryPassword(notes.base, 'wrong password', { as: '198.51.100.1' }), 401)
-    assert.equal(await tryPassword(notes.base, 'wrong password', { as: '198.51.100.1' }), 429, 'the fifth wrong try pauses this visitor')
-    assert.equal(await tryPassword(notes.base, PASSWORD, { as: '198.51.100.2' }), 200, 'another visitor is not paused')
-  } finally {
-    await notes.stop()
-  }
-})
-
-test("sign-in timeout: a tunnel that reaches the server by its LAN address is believed too", async (t) => {
-  const lan = Object.values(os.networkInterfaces())
-    .flat()
-    .find((a) => a && a.family === 'IPv4' && !a.internal)?.address
-  if (!lan) return t.skip('this machine has no address besides loopback')
-  // A tunnel on the server's own machine that is pointed at http://<this machine's address>:8787.
-  const notes = await startNotes({ HOST: '0.0.0.0' })
-  const base = notes.base.replace('127.0.0.1', lan)
-  try {
-    for (let i = 0; i < 4; i++) assert.equal(await tryPassword(base, 'wrong password', { as: '198.51.100.1' }), 401)
-    assert.equal(await tryPassword(base, 'wrong password', { as: '198.51.100.1' }), 429)
-    assert.equal(await tryPassword(base, PASSWORD, { as: '198.51.100.2' }), 200)
   } finally {
     await notes.stop()
   }
