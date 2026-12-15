@@ -437,3 +437,36 @@ describe('SummaryPanel', () => {
     expect(alert.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })
+
+describe('SummaryToggle', () => {
+  const who = (role: 'admin' | 'user') => ({ id: 'acc1', username: 'u', displayName: 'U', status: 'approved' as const, role })
+  const showToggle = async (role: 'admin' | 'user' | null) => {
+    const { AccountContext } = await import('../lib/account')
+    await act(async () =>
+      root.render(
+        createElement(AccountContext.Provider, { value: role ? who(role) : null }, createElement(mod.SummaryToggle, { open: false, onClick: () => {} })),
+      ),
+    )
+  }
+
+  test('the Summary button shows only for the admin', async () => {
+    await showToggle('user')
+    expect(host.querySelectorAll('[aria-label="Summary"]')).toHaveLength(0)
+    await showToggle(null)
+    expect(host.querySelectorAll('[aria-label="Summary"]')).toHaveLength(0)
+    await showToggle('admin')
+    expect(host.querySelectorAll('[aria-label="Summary"]')).toHaveLength(1)
+  })
+
+  test('it reports being open and passes the press on', async () => {
+    const { AccountContext } = await import('../lib/account')
+    const onClick = vi.fn()
+    await act(async () =>
+      root.render(createElement(AccountContext.Provider, { value: who('admin') }, createElement(mod.SummaryToggle, { open: true, onClick }))),
+    )
+    const button = host.querySelector<HTMLButtonElement>('[aria-label="Summary"]')!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => button.click())
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+})

@@ -118,21 +118,30 @@ interface MenuItemProps {
   checked?: boolean
   danger?: boolean
   disabled?: boolean
+  /** Makes the item a link that opens in a new tab; `onSelect` still runs, to close the menu. */
+  href?: string
   onSelect: () => void
 }
 
-export function MenuItem({ icon, label, hint, checked, danger, disabled, onSelect }: MenuItemProps) {
-  return (
-    <button
-      type="button"
-      className={cx('menu-item', danger && 'is-danger')}
-      disabled={disabled}
-      onClick={onSelect}
-    >
+export function MenuItem({ icon, label, hint, checked, danger, disabled, href, onSelect }: MenuItemProps) {
+  const inner = (
+    <>
       {icon !== undefined && <span className="menu-icon">{icon}</span>}
       <span className="menu-label">{label}</span>
       {hint && <span className="menu-hint">{hint}</span>}
       {checked && <Check size={15} className="menu-check" />}
+    </>
+  )
+  if (href) {
+    return (
+      <a className="menu-item" href={href} target="_blank" rel="noopener noreferrer" onClick={onSelect}>
+        {inner}
+      </a>
+    )
+  }
+  return (
+    <button type="button" className={cx('menu-item', danger && 'is-danger')} disabled={disabled} onClick={onSelect}>
+      {inner}
     </button>
   )
 }

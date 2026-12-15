@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from '@tiptap/core'
-import { X } from 'lucide-react'
+import { Sparkles, X } from 'lucide-react'
+import { useAccount } from '../lib/account'
 import type { Library } from '../lib/library'
 import { useSyncState } from '../lib/sync'
 import { cachedSummary, collectImages, hasPictures, hashText, loadSummary, requestSummary } from '../lib/summary'
 import type { NoteSummary } from '../lib/summary'
 import { RunFailure, dismissFailure, getRunState, startRun, subscribe } from '../lib/summaryRuns'
 import type { NoteMeta } from '../lib/types'
-import { formatDateTime, useLatest } from '../lib/util'
+import { cx, formatDateTime, useLatest } from '../lib/util'
 
 function useOnline(): boolean {
   return useSyncExternalStore(
@@ -20,6 +21,16 @@ function useOnline(): boolean {
       }
     },
     () => navigator.onLine,
+  )
+}
+
+/** The button that opens the panel: summaries are the admin's, so nobody else sees it. */
+export function SummaryToggle({ open, onClick }: { open: boolean; onClick: () => void }) {
+  if (useAccount()?.role !== 'admin') return null
+  return (
+    <button type="button" className={cx('icon-btn', open && 'is-active')} aria-label="Summary" aria-pressed={open} title="Summary" onClick={onClick}>
+      <Sparkles size={18} />
+    </button>
   )
 }
 
@@ -118,7 +129,7 @@ function useStoredSummary(noteId: string, finished: number, online: boolean, can
 /** Why the button is off, or null when it can be pressed. */
 function whyNot(note: NoteMeta, editor: Editor | null, sync: ReturnType<typeof useSyncState>, online: boolean): string | null {
   if (sync === 'off') return 'Summaries need the Notes server, and this app has none.'
-  if (sync === 'locked' || sync === 'gate') return 'Sign in to sync to make summaries.'
+  if (sync === 'locked') return 'Sign in to sync to make summaries.'
   if (!online) return "You're offline. Summaries need a connection."
   if (!note.text.trim() && !(editor && !editor.isDestroyed && hasPictures(editor))) return 'Nothing to summarise yet.'
   return null

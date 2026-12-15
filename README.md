@@ -13,7 +13,7 @@ A clean, free word processor for organised notes. It runs in any modern browser,
 - **Word count** in the top bar. Highlight some text and it shows how many of the note's words are highlighted, as Word does ("12 of 340 words").
 - **Pages view**: the button in the top bar lays the note out as real A4 pages with Word's margins, with gaps between them and a *Page 2 of 5* readout. It is remembered on each device. A note with handwriting or free pictures is shown read-only while the view is on (see below).
 - **Key facts**: select a key term, a fact or a picture and press the bookmark button on the toolbar (⇧⌘K / Ctrl+Shift+K). It is underlined in the accent colour, a dot marks it in the margin, and a strip by the scroll bar shows where every key fact in the note is. Each subject has a *Key facts* page at the top of its folder in the sidebar, listing the key facts from all its notes and subfolders in the order the notes were written; choose one to jump to it in its note. Press the button again (or with the caret anywhere in a fact) to unmark it.
-- **AI summary** of a note, when linked to GetFlashed: a short, accurate summary that also reads the pictures and handwriting in the note. It uses the Anthropic API key saved in GetFlashed's Settings, and each summary is kept on the server apart from the note, marked *Out of date* once the text changes.
+- **AI summary** of a note, when linked to GetFlashed: a short, accurate summary that also reads the pictures and handwriting in the note. It uses the Anthropic API key saved in GetFlashed's Settings, and each summary is kept on the server apart from the note, marked *Out of date* once the text changes. Only the admin account has summaries (the Summary button shows for nobody else).
 - **Equations**: type `$x^2$`, or use Insert → Equation. Formulas are written in LaTeX, with buttons for common symbols.
 - **PDFs and slides**: Insert → PDF or slides (or drop a PDF on the page) puts each page into the note as a picture with a line under it, ready to be written on with the pen or typed beside. PowerPoint files need saving as PDF first.
 - **Paper**: plain, lined, squared or dotted, from a note's ••• menu.
@@ -27,6 +27,7 @@ A clean, free word processor for organised notes. It runs in any modern browser,
 - **Outline** of a note's headings, to jump between sections.
 - **Open and save files**: *Open a Word or PDF file…* in the sidebar menu (or *Open a file* when no note is open) makes a new note from each `.docx`, `.pdf`, `.txt` or `.md` file you pick, several at once if you like. A PDF's pages become pictures with a line under each, as above. A text or Markdown file becomes plain paragraphs, one per line, with any Markdown marks left as typed. Save any note as `.docx`, or as a PDF (through Print).
 - **Autosave** on the device, plus a one-file backup of all notes that can be restored on any device.
+- **Accounts**: you sign in through Tidal (see *Sync between devices*), and each account has its own notes, kept apart from everyone else's, on the server and in the browser.
 - **Sync** between your devices through a small server you run yourself.
 - **Study timer**, when linked to Tidal: a small pill in the bottom-right corner starts, pauses and ends Tidal's timer for the open note's subject (its top-level folder). After steady work with the timer off, a *Studying?* card offers to start it. Top-level folders and Tidal's subjects are kept in step. See *Linking Tidal and GetFlashed*.
 - **Light and dark** appearance.
@@ -56,7 +57,7 @@ npm install
 npm run dev
 ```
 
-Then open http://localhost:5173.
+Then open http://localhost:5173. The page needs a Notes server to sign in (see below): to develop against one that is running, start it with `NOTES_SERVER=http://localhost:8787 npm run dev`.
 
 `npm run stable` serves a finished build from a folder called `stable` (not in git) on http://localhost:4321, so it can run beside `npm run dev`. It needs that folder to exist. Make it from a build:
 
@@ -88,7 +89,9 @@ GitHub runs `npm test`, `npm run test:server` and `npm run build` (which also ty
 
 ## Sync between devices
 
-Notes comes with a small server that serves the app and keeps your notes in step across every device you sign in on. It runs on Node 18 or newer (the container's own `nodejs` will do; the newer Node above is for building the app), has no other dependencies, and stores notes as plain files.
+Notes comes with a small server that serves the app, signs people in through Tidal, and keeps each account's notes in step across every device it is signed in on. It runs on Node 18 or newer (the container's own `nodejs` will do; the newer Node above is for building the app), has no other dependencies, and stores notes as plain files.
+
+There is no password in Notes. The sign-in card offers *Sign in with Tidal*, *Continue with Google* (when Tidal offers it) and *Create a Tidal account*; Tidal checks who you are and sends the browser back, and Notes keeps the session in a cookie (`notes_session`, 90 days, renewed as you use it) that scripts on the page can't read. A new Tidal account has to be approved by the admin before it can open Notes; until then it sees a live preview of the numbers and nothing else. *Sign out* in Settings ends this device's session only.
 
 Each device keeps its own full copy and works offline; changes are sent when it is next online. If the same note is edited on two devices before they sync, both versions are kept: one stays as the note, the other appears beside it as "(conflicted copy)".
 
@@ -130,17 +133,13 @@ useradd --system --home /var/lib/notes --create-home --shell /usr/sbin/nologin n
 mkdir -p /opt/notes && tar -xzf /root/notes-server.tgz -C /opt/notes --no-same-owner
 ```
 
-Install the password script, which you will want if you ever forget the password (see below):
+Make `/etc/notes.env`, readable by root only, with the settings from *Linking Tidal and GetFlashed* below: at least `TIDAL_URL`, `TIDAL_PUBLIC_URL`, `TIDAL_APP_KEY` and `TIDAL_ADMIN_ACCOUNT_ID` (and `SUMMARY_KEY` for summaries). Tidal must already know Notes: its own `TIDAL_NOTES_URL` and `TIDAL_NOTES_KEY` are the other half.
 
 ```bash
-install -m 700 /opt/notes/deploy/notes-set-password /usr/local/sbin/
+install -m 600 /dev/null /etc/notes.env && nano /etc/notes.env
 ```
 
-Choose a long password (at least 8 characters, without `"` or `\`). This asks for it without showing it, and saves it where only root can read it. It starts a new `/etc/notes.env`, so use it only now; to change the password later, use `notes-set-password`, which keeps the file's other lines:
-
-```bash
-read -rsp 'Notes password: ' P && install -m 600 /dev/null /etc/notes.env && printf 'NOTES_PASSWORD="%s"\n' "$P" > /etc/notes.env; unset P
-```
+The server will not start without `TIDAL_ADMIN_ACCOUNT_ID`, or with a key that is set but shorter than 32 characters. It says why in the log and exits with status 78, and the unit's `RestartPreventExitStatus=78` stops systemd retrying (a retry would only fail the same way). Fix the setting and run `systemctl start notes`.
 
 Then start the server and have it start on boot:
 
@@ -154,21 +153,25 @@ cp /opt/notes/deploy/notes.service /etc/systemd/system/ && systemctl daemon-relo
 
 Add a public hostname to the tunnel with the service `http://<container address>:8787`. The tunnel provides `https`, which the app needs to install and work offline.
 
-The server asks for its password before any device can read or change notes. For a second lock, put a Cloudflare Access policy on the hostname so only you can reach it at all. With Access on, a device will occasionally show "Sign in again to sync" when its Access session runs out; tapping that signs you back in.
+Put nothing in front of the hostname (no Cloudflare Access policy): the sign-in page has to be reachable, and the server itself refuses every request to the notes that has no valid session.
 
 ### 4. Use it
 
-Open the hostname on each device, enter the password once, and install the app:
+Open the hostname on each device, choose *Sign in with Tidal*, and install the app:
 
 - **iPhone / iPad**: Safari → Share → *Add to Home Screen*
 - **Android**: Chrome → menu → *Install app*
 - **Mac / Windows**: Chrome or Edge → install icon in the address bar (Safari: File → *Add to Dock*)
 
-The sidebar shows the sync state. Settings → *Stop syncing on this device* signs a device out; its notes stay on it.
+The sidebar shows the sync state. Settings shows who is signed in, a link to your Tidal account, and *Sign out*.
+
+**Signing out** first sends any changes this device hasn't sent. If some can't be sent (you are offline, say), it asks "N changes haven't reached the server. Sign out anyway?"; answering no changes nothing. Answering yes ends the session and deletes this account's notes from this device's browser (the server still has what it was sent, and other accounts on the device are not touched).
+
+**A sign-out you didn't ask for** (Tidal ended your access, the session ran out, or someone signed in as another account in the same browser) keeps this device's copy when it holds unsent changes, and says so on the front page: "You were signed out. N changes on this device haven't reached the server yet; sign in again as <name> to send them." They are sent the next time that same account signs in on the device. Another account that signs in meanwhile gets its own copy and never opens it. With nothing unsent, the copy is deleted as at a normal sign-out.
 
 ### Linking Tidal and GetFlashed
 
-Notes can work with two of the other study apps run beside it: Tidal (a study timer that keeps the list of subjects) and GetFlashed (flashcards). Both are optional. Each is switched on by lines in `/etc/notes.env`, below `NOTES_PASSWORD`. Restart Notes after changing them:
+Notes signs in through Tidal, so the Tidal settings are required; GetFlashed (flashcards) is optional. All of them are lines in `/etc/notes.env`. Restart Notes after changing them:
 
 ```bash
 systemctl restart notes
@@ -176,55 +179,44 @@ systemctl restart notes
 
 | Setting | What it is |
 | --- | --- |
-| `TIDAL_URL` | Tidal's address as this server reaches it, for example `http://127.0.0.1:8790`. |
-| `TIDAL_SYNC_KEY` | The key Notes uses to talk to Tidal and to GetFlashed. It must be the same key that Tidal and GetFlashed hold, and at least 32 characters (Tidal refuses a shorter one). |
+| `TIDAL_URL` | Tidal's address as this server reaches it, for example `http://127.0.0.1:8790`. Server-to-server calls only. |
+| `TIDAL_PUBLIC_URL` | Tidal's public address, where the browser is sent to sign in, for example `https://tidal.amondsen.uk`. |
+| `TIDAL_APP_KEY` | The key Tidal gave Notes (Tidal's `TIDAL_NOTES_KEY`), at least 32 characters. |
+| `TIDAL_ADMIN_ACCOUNT_ID` | The admin's Tidal account id, a lowercase UUID. Required: the server refuses to start without it. The admin has no picture limit, has summaries, and is the account whose old notes are copied in (see below). |
+| `SUMMARY_KEY` | At least 32 characters, shared with GetFlashed only, for its `/internal/ai/summary`. |
 | `FLASHCARDS_URL` | GetFlashed's address as this server reaches it, for example `http://127.0.0.1:3005`. |
 | `FLASHCARDS_TIMEOUT_MS` | How long to wait for GetFlashed to make a summary. Default `100000` (100 seconds), a little over GetFlashed's own 90. |
 | `FLASHCARDS_UPLOAD_TIMEOUT_MS` | How long the browser has to send its summary request. Default `60000` (60 seconds). |
+| `NOTES_PICTURE_LIMIT_BYTES` | How many bytes of pictures one account may keep. Default `1073741824` (1 GB); the admin has no limit. Over it, a new picture is refused with a message and text still saves. |
 
-`TIDAL_URL` and `TIDAL_SYNC_KEY` together link Notes to Tidal; `FLASHCARDS_URL` and `TIDAL_SYNC_KEY` together link it to GetFlashed. Make the key once (for example with `openssl rand -hex 24`) and give the same value to all three apps. Tidal takes it as its own `TIDAL_SYNC_KEY`, and needs `FLASHCARDS_PUBLIC_URL` too if Notes is to link a folder to its deck.
+`NOTES_PASSWORD` and `TIDAL_SYNC_KEY` are gone: Notes no longer has a shared password, and talks to Tidal with its own key. Delete both lines if an old `/etc/notes.env` still has them (the server ignores them and says so in the log).
 
-Leave a pair out and that link is simply off, with no error: with no `TIDAL_URL` or no `TIDAL_SYNC_KEY`, `/api/tidal` answers 404 and none of Tidal's parts show in the app; with no `FLASHCARDS_URL` or no `TIDAL_SYNC_KEY`, `/api/summary` answers 404. The server's log says `Notebooks stay in step with Tidal's subjects` on start when the Tidal link is on. `notes-set-password` keeps these lines when it changes the password.
+A setting that is wrong stops the server at start with one line in `journalctl -u notes` and exit status 78, which the unit does not retry. The same goes for an old-notes copy that did not match (below) and for sign-in data that can't be opened.
+
+Leave `FLASHCARDS_URL` or `SUMMARY_KEY` out and summaries are simply off, with no error: `/api/summary` answers 404. Without `TIDAL_URL` or `TIDAL_APP_KEY`, nobody can sign in. The server's log says `Notebooks stay in step with Tidal's subjects` on start when the Tidal link is on.
 
 What the links give you:
 
-- **Folders are subjects.** Each top-level folder is a subject in Tidal. About every 15 seconds (sooner after a change here) the server sends Tidal the folders and makes the changes Tidal asks for, so the lists stay in step: a subject made in Tidal appears here as a new folder, a folder made here becomes a subject, and a rename or a new colour on either side reaches the other. Deleting a subject in Tidal removes its folder and subfolders here, and the notes in them go to the Trash. Subfolders never become subjects, and nor does a top-level folder called *Templates*.
+- **Folders are subjects.** Each top-level folder is a subject in Tidal. For each account, about every 15 seconds (sooner after a change here), the server sends Tidal that account's folders and makes the changes Tidal asks for, so the lists stay in step: a subject made in Tidal appears here as a new folder, a folder made here becomes a subject, and a rename or a new colour on either side reaches the other. Deleting a subject in Tidal removes its folder and subfolders here, and the notes in them go to the Trash. Subfolders never become subjects, and nor does a top-level folder called *Templates*.
 - **The Tidal pill** sits in the bottom-right corner while a note is open whose top-level folder is a subject, or while a timer is running. *Start Tidal* times that subject. While it runs the pill shows the time and the subject, with buttons to pause or resume, end the session, and switch to this note's subject; a session on another subject is ended first, so switching loses no time. Opening the pill shows today's study time against the daily goal, the latest sessions, and an *Open Tidal* link when Tidal has a public address. Typing, clicking or scrolling in Notes tells Tidal you are here, so its auto-pause does not stop a session you are working in. The pill talks to the server's `GET` and `POST /api/tidal`, which pass the request on to Tidal with the shared key.
 - **The *Studying?* card.** When the timer isn't running, steady typing, clicking, scrolling or touching in a note makes a small card offer to start the timer for the note's subject, to resume a session you paused by hand, or to pick a subject. *Not now* stops it asking for 30 minutes. It never takes the keyboard focus, and it is switched on and off, and timed, in Tidal's Settings (*Study Question*).
 - **The Flashcards row.** Each top-level folder gets a row that opens its deck in GetFlashed. It needs Tidal's `FLASHCARDS_PUBLIC_URL` as well as GetFlashed's own link to Tidal.
-- **Summaries.** `POST /api/summary` passes a note's summary request to GetFlashed (its `/internal/ai/summary`) with the shared key and returns the answer. The server takes one at a time (a second request gets 429), at most 10 MB, and never logs the note or the reply. It waits up to `FLASHCARDS_TIMEOUT_MS` for GetFlashed.
+- **Summaries.** `POST /api/summary` passes a note's summary request to GetFlashed (its `/internal/ai/summary`) with the shared key and returns the answer. Only the admin account may ask. The server takes one at a time (a second request gets 429), at most 10 MB, and never logs the note or the reply. It waits up to `FLASHCARDS_TIMEOUT_MS` for GetFlashed.
 
 ### Looking after it
 
-- **Back up** `/var/lib/notes`. That folder is all of your notes: `records/` holds the notes and `assets/` their pictures.
+- **Back up** `/var/lib/notes`. That folder is everyone's notes, and `accounts.json` and `sessions.json` beside them. See *Where notes are kept* for the layout.
 - **Update the app**: run `npm run bundle` again, copy the new bundle in, then `rm -rf /opt/notes/dist /opt/notes/server && tar -xzf /root/notes-server.tgz -C /opt/notes --no-same-owner && systemctl restart notes`. Notes are not touched.
-  The bundle's `deploy` folder lands in `/opt/notes/deploy`; nothing reinstalls `notes-set-password` or the unit from there, so if either changed, repeat its install line from step 2 (and run `systemctl daemon-reload` after the unit).
+  The bundle's `deploy` folder lands in `/opt/notes/deploy`; nothing reinstalls the unit from there, so if it changed, copy it again from step 2 (and run `systemctl daemon-reload`).
 - **Update from CT 109**: on the home server the update path is `./deploy.sh notes` in the private `study-bench` repo. It builds the app, backs up `/opt/notes`, copies `dist`, `server` and `deploy` across, checks them, and prints the restart and rollback commands. It never restarts Notes itself. `./deploy.sh notes --dry-run` lists what it would copy and changes nothing.
 - **Storage**: Settings shows how much of the notes disk is used. To add more, grow the
   disk from the Proxmox host — for example another 5 GB:
   `pct resize <id> mp0 +5G` (this grows the filesystem too; no restart needed).
 - **Logs**: `journalctl -u notes`.
 
-### If you forget the password
+### If you can't sign in
 
-Set a new one on the server; this never goes through the sign-in screen, so a lockout can
-never block it. On the container:
-
-```bash
-notes-set-password
-```
-
-It asks for the new password twice (without showing it) and restarts Notes. Every device is then
-signed out and asks for the new password, and any sign-in timeout is cleared. It changes only the
-password: the other lines of `/etc/notes.env` (the Tidal and GetFlashed settings) are kept, and your
-notes are not touched. (Or edit `/etc/notes.env` yourself and run `systemctl restart notes`.)
-
-Wrong passwords are rate-limited: after five wrong tries from one place within 15 minutes,
-sign-in is paused for a minute, and the wait doubles with each further try. Tries older than 15
-minutes are forgotten, so a pause never lasts longer than that. A correct password clears it. The
-pause is per visitor: the tunnel runs on the server's own machine and passes on each visitor's
-address, and a connection from anywhere else is counted by its own address, whatever it claims. So
-it can't lock you out of your own server for long, and the reset above always works regardless.
+Passwords belong to Tidal, so a forgotten one is reset there (Tidal's own sign-in page); nothing on the Notes server needs changing, and no one can be locked out of it by a wrong guess here. Sign-in starts are limited to 30 per address in 15 minutes. If Tidal can't be reached, the sign-in card says "Tidal can't be reached right now" and anyone already signed in carries on working: only Tidal saying an account's access has ended (revoked, declined or deleted) signs it out.
 
 ### Lock it down to the tunnel only
 
@@ -245,20 +237,33 @@ Now nothing on the LAN can reach it; only the tunnel can.
 To try the server on this computer first:
 
 ```bash
-npm run build && NOTES_PASSWORD="a test password" npm start
+npm run build && TIDAL_ADMIN_ACCOUNT_ID=<a UUID> TIDAL_URL=http://127.0.0.1:8790 TIDAL_PUBLIC_URL=http://localhost:8790 TIDAL_APP_KEY=<32 or more characters> npm start
 ```
 
 Then open http://localhost:8787.
 
 ## Without a server
 
-The app also works from any static web host (upload the `dist` folder), or on this computer alone. In that case notes stay on each device, and you move them with **Settings → Back up all notes** and **Restore from a backup**. Restoring merges: the newer version of each note wins and nothing is deleted.
+Notes needs its server to sign in, so the app can't be used from a static web host alone: opened without the server it shows only the sign-in card. A device that has signed in before keeps working offline, from its own copy, until it is next online. Move notes between devices with **Settings → Back up all notes** and **Restore from a backup**. Restoring merges: the newer version of each note wins and nothing is deleted.
 
 ## Where notes are kept
 
-Every device stores its notes in the browser, so they open instantly and offline. With the server, a copy of everything also lives in the server's data folder.
+Every device stores its notes in the browser, so they open instantly and offline. Each account has a database of its own there (named with the account id), opened only after the server has said who is signed in, so two accounts on one device never see each other's notes. The admin's first sign-in on a device that already has the older single database takes it over as it stands (unsent changes and sync position included), so nothing is downloaded again or lost. Nobody else opens it. The server keeps a copy of everything in its data folder:
 
-Clearing a browser's site data removes the notes stored in that browser. With sync they come back from the server after signing in again; without it, keep a recent backup.
+```
+NOTES_DATA/
+  accounts.json            each account's grant and status
+  sessions.json            hashes of the session tokens, never the tokens
+  flow-key                 signs the short sign-in cookie, made at first start
+  accounts/<Tidal account id>/
+    records/  assets/  summaries/  index.jsonl  meta.json
+```
+
+The folder name is the account's Tidal id (a UUID, checked before it is ever used as a name). Pictures are per account, so one account's picture never matches another's.
+
+**First start after upgrading.** If `NOTES_DATA/records` exists (the single store from before accounts) and `accounts/` does not, the whole store is copied into `accounts/<admin id>/`, keeping `meta.json` so existing devices' sync positions stay valid. It is copied into `accounts.partial/` first and renamed only after a check of records, pictures, summaries and bytes. A copy cut short is thrown away and made again, and on any mismatch the server refuses to start (exit 78). The originals are never moved, changed or deleted, so the old version can go back to them. The log says `Copied the old notes into the admin's account` when it has run.
+
+Clearing a browser's site data removes the notes stored in that browser. After signing in again they come back from the server; keep a recent backup if you rely on a device alone.
 
 Pictures (including pages of PDFs) are stored once each, apart from the text of the notes they appear in. A note with fifty slides in it is then only a few kilobytes to save and to sync when a word changes; each picture is sent to the server once. A device that has a note but not yet one of its pictures shows a dashed box until the picture arrives. The server keeps every picture it has been sent, including ones no note uses any more.
 
@@ -281,9 +286,9 @@ Print or save as PDF gives the same sheets as pages view: the same line on top o
 | `scripts/copy-pdfjs.mjs` | Copies the PDF reader's fonts and decoders into `public/pdfjs` before each build |
 | `scripts/make-icons.mjs` | Draws the app icons in `public/` (run by hand: `node scripts/make-icons.mjs`) |
 | `src/styles.css` | All styling, including dark mode and print |
-| `server/server.mjs` | The sync server |
-| `server/server.test.mjs` | The server's tests (`npm run test:server`) |
+| `server/server.mjs` | The sync server: routes and start-up |
+| `server/*.mjs` | Its parts: `config`, `auth` (sign-in through Tidal), `accounts` (grants and sessions), `store` (one account's notes), `migrate` (the first-start copy), `tidal-client`, `tidal-sync`, `deleted`, `preview`, `http` |
+| `server/*.test.mjs` | The server's tests (`npm run test:server`) |
 | `deploy/notes.service` | systemd unit for running the server |
-| `deploy/notes-set-password` | Sets or changes the sign-in password and restarts the server |
 | `deploy/adding-a-site.md` | How to add another site to the same container and tunnel |
 | `.github/workflows/checks.yml` | The checks GitHub runs on every push |

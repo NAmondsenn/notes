@@ -484,11 +484,6 @@ async function api(req, res, route) {
     // "folio" (the app's first name) is how the app recognises its server.
     return send(res, 200, { folio: 2 })
   }
-  if (route === '/return' && req.method === 'GET') {
-    // Used after signing in to something in front of this server: straight back to the app.
-    res.writeHead(302, { Location: '../', 'Cache-Control': 'no-store', ...SECURITY_HEADERS })
-    return res.end()
-  }
   if (route === '/preview') return preview(req, res)
   if (route === '/auth-options') return authOptions(req, res)
   if (route === '/me' && req.method === 'GET') {

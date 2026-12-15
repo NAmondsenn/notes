@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react'
 import { assets } from './assets'
 import { store } from './db'
+import { syncNow } from './sync'
 
 /**
  * Who is signed in on this device, and which browser database holds their notes.
@@ -229,6 +230,43 @@ export async function deleteLocalData(accountId: string, names: Databases): Prom
   } catch {
     // Without storage there is nothing kept.
   }
+}
+
+/* ---------- A sign-out the person chose ---------- */
+
+/** Every cached summary on this device, whoever's: they hold notes' text, and leave with the account. */
+function forgetSummaries() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i)
+      if (key?.startsWith('folio.summary.')) localStorage.removeItem(key)
+    }
+  } catch {
+    // Without storage there is nothing kept.
+  }
+}
+
+/**
+ * Signs this device out. Unsent changes are sent first; if some can't be, `ask` says so and nothing is touched unless
+ * the answer is yes. The server is told before anything is deleted, so a failed request leaves everything as it was
+ * (and throws, for the caller to say so).
+ */
+export async function signOutHere(account: Account, ask: (question: string) => Promise<boolean>): Promise<'signed-out' | 'stayed'> {
+  const names = knownDatabases(account)
+  setDatabases(names, account.id)
+  await syncNow()
+  const unsent = await countUnsent()
+  if (unsent > 0 && !(await ask(`${changesText(unsent)} ${unsent === 1 ? "hasn't" : "haven't"} reached the server. Sign out anyway?`))) {
+    return 'stayed'
+  }
+  const res = await fetch(`${API}/logout`, { method: 'POST', cache: 'no-store', credentials: 'same-origin' })
+  if (!res.ok) throw new Error(`Sign-out was refused (${res.status}).`)
+  await deleteLocalData(account.id, names)
+  if (read(ADOPTED) === account.id) write(ADOPTED, null)
+  forgetSummaries()
+  write(CACHED, null)
+  window.location.assign('./')
+  return 'signed-out'
 }
 
 /* ---------- A sign-out the person didn't make ---------- */

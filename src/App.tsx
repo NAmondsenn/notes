@@ -7,12 +7,12 @@ import { Sidebar } from './components/Sidebar'
 import { Switcher } from './components/Switcher'
 import { TidalPill } from './components/TidalPill'
 import { NoteView } from './editor/NoteView'
-import type { Account } from './lib/account'
+import { signedOutElsewhere, signOutHere, type Account } from './lib/account'
 import { applyAccent, DEFAULT_ACCENT } from './lib/accent'
 import { readBackup, store } from './lib/db'
 import { useLibrary, type NewNote } from './lib/library'
 import { useSummaryCleanup } from './lib/summary'
-import { onRemoteUpdate, passGate, startSync, syncNow, useSyncState } from './lib/sync'
+import { onRemoteUpdate, onSignedOut, onSyncNotice, startSync, syncNow, useSyncState } from './lib/sync'
 import { canMoveFolder, folderChoices, folderDeleteBody, folderPath, topFolderOf } from './lib/folders'
 import { TEMPLATES, TEMPLATES_NOTEBOOK, fromTemplate, templatesNotebook } from './lib/templates'
 import type { NoteMeta, Notebook, SortMode, ThemeMode } from './lib/types'
@@ -37,7 +37,7 @@ export interface AppProps {
   tidalUrl: string | null
 }
 
-export default function App({ account }: AppProps) {
+export default function App({ account, tidalUrl }: AppProps) {
   const [toasts, setToasts] = useState<Toast[]>([])
   const toastId = useRef(0)
   const notify = useCallback((text: string) => {
@@ -82,9 +82,6 @@ export default function App({ account }: AppProps) {
     return () => media.removeEventListener('change', onChange)
   }, [theme])
 
-  // Signing in again and signing out come with the account screens; until then the page starts over, which asks the server who is signed in.
-  const askForPassword = useEvent(() => window.location.reload())
-
   // Sync starts once the notes are loaded. Changes from other devices refresh
   // the lists, and reopen the current note if it was one of them.
   const currentIdRef = useLatest(currentId)
@@ -104,22 +101,59 @@ export default function App({ account }: AppProps) {
     }
   }, [lib.ready, lib.reload, currentIdRef, notify, account])
 
-  // The server ended this session: start over, which shows the sign-in page and keeps any unsent changes.
-  const offered = useRef(false)
-  useEffect(() => {
-    if (sync !== 'locked' || offered.current) return
-    offered.current = true
-    askForPassword()
-  }, [sync, askForPassword])
+  // The server ended this session (or another account signed in here): keep any unsent changes, then show the front page,
+  // which says so.
+  useEffect(
+    () =>
+      onSignedOut(() => {
+        void signedOutElsewhere(account).finally(() => window.location.assign('./'))
+      }),
+    [account],
+  )
+  useEffect(() => onSyncNotice(notify), [notify])
 
-  const stopSyncing = useEvent(() => {
-    offered.current = true
-    window.location.reload()
+  // Signing out asks through the usual dialog; closing it any other way counts as no.
+  const answer = useRef<((yes: boolean) => void) | null>(null)
+  const ask = useCallback(
+    (question: string) =>
+      new Promise<boolean>((resolve) => {
+        answer.current = resolve
+        setDialog({
+          kind: 'confirm',
+          title: 'Sign out?',
+          body: question,
+          confirm: 'Sign out',
+          danger: true,
+          onConfirm: () => {
+            answer.current = null
+            resolve(true)
+          },
+        })
+      }),
+    [],
+  )
+  const closeDialog = useEvent(() => {
+    answer.current?.(false)
+    answer.current = null
+    setDialog(null)
+  })
+  const signingOut = useRef(false)
+  const signOut = useEvent(async () => {
+    if (signingOut.current) return
+    signingOut.current = true
+    try {
+      await signOutHere(account, ask)
+    } catch (err) {
+      console.error(err)
+      notify("Couldn't sign out. Check your connection and try again.")
+    } finally {
+      signingOut.current = false
+    }
   })
 
   const onSyncClick = useEvent(() => {
-    if (sync === 'locked') askForPassword()
-    else if (sync === 'gate') passGate()
+    // Signed out: the page starts over, which shows the sign-in card.
+    if (sync === 'locked') window.location.reload()
     else void syncNow()
   })
 
@@ -428,6 +462,8 @@ export default function App({ account }: AppProps) {
     <div className={cx('app', sidebarOpen && 'sidebar-open')}>
       <Sidebar
         lib={lib}
+        account={account}
+        tidalUrl={tidalUrl}
         currentId={keyFactsFolder ? null : (current?.id ?? null)}
         keyFactsId={keyFactsFolder?.id ?? null}
         onKeyFacts={openKeyFacts}
@@ -441,7 +477,7 @@ export default function App({ account }: AppProps) {
         onAccent={(color) => setAccent(applyAccent(color))}
         onShortcuts={() => setShortcutsOpen(true)}
         onSync={onSyncClick}
-        onSignOut={stopSyncing}
+        onSignOut={signOut}
         onToggleNotebook={toggleNotebook}
         onSort={setSort}
         onTheme={setTheme}
@@ -511,7 +547,7 @@ export default function App({ account }: AppProps) {
         detail={current?.title.trim() || undefined}
         trashed={current != null && current.trashedAt != null}
       />
-      <Dialog request={dialog} onClose={() => setDialog(null)} />
+      <Dialog request={dialog} onClose={closeDialog} />
       {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
       {switcherOpen && (
         <Switcher

@@ -10,15 +10,17 @@ Wants=network-online.target
 User=notes
 Group=notes
 WorkingDirectory=/opt/notes
-# Holds NOTES_PASSWORD and the link settings (README, "Linking Tidal and GetFlashed"). Keep it readable
-# by root only.
+# Holds TIDAL_URL, TIDAL_PUBLIC_URL, TIDAL_APP_KEY, TIDAL_ADMIN_ACCOUNT_ID, SUMMARY_KEY and, if wanted,
+# NOTES_PICTURE_LIMIT_BYTES and the GetFlashed link (README, "Linking Tidal and GetFlashed"). Keep it
+# readable by root only.
 EnvironmentFile=/etc/notes.env
 Environment=NOTES_DATA=/var/lib/notes
 Environment=PORT=8787
 ExecStart=/usr/bin/node /opt/notes/server/server.mjs
 Restart=on-failure
 RestartSec=3
-# 78 is a start that needs a person (a bad setting, or an old-notes copy that did not match): no restart loop.
+# 78 is a start that needs a person (a missing or bad setting, or an old-notes copy that did not match): the
+# server exits with it and systemd does not retry, since a retry would fail the same way.
 RestartPreventExitStatus=78
 NoNewPrivileges=yes
 

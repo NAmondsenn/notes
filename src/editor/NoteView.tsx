@@ -27,15 +27,15 @@ import {
   PinOff,
   Printer,
   RotateCcw,
-  Sparkles,
   Trash2,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
 import { Dropdown, MenuDivider, MenuItem, MenuLabel } from '../components/Popover'
-import { SummaryPanel, useSummaryRun } from '../components/SummaryPanel'
+import { SummaryPanel, SummaryToggle, useSummaryRun } from '../components/SummaryPanel'
 import { Tags } from '../components/Tags'
+import { useAccount } from '../lib/account'
 import { ASSET_PREFIX, assets } from '../lib/assets'
 import { store } from '../lib/db'
 import { clearReplaced, needAssets, onAssets, registerEditorFlush, wasReplaced } from '../lib/sync'
@@ -191,7 +191,9 @@ function NoteEditor({
   // The summary panel works the same way, and only one of the two is open at a time.
   const [summaryPinned, setSummaryPinned] = useLocalState('folio.summary', false)
   const [summarySheet, setSummarySheet] = useState(false)
-  const summaryOpen = !trashed && (narrow ? summarySheet : summaryPinned)
+  // Only the admin has summaries (they use his GetFlashed key), so for anyone else the panel is never open.
+  const isAdmin = useAccount()?.role === 'admin'
+  const summaryOpen = isAdmin && !trashed && (narrow ? summarySheet : summaryPinned)
   const setSummaryOpen = narrow ? setSummarySheet : setSummaryPinned
   const toggleOutline = useCallback(() => {
     setSummaryOpen(false)
@@ -807,18 +809,7 @@ function NoteEditor({
         >
           <ListTree size={18} />
         </button>
-        {!trashed && (
-          <button
-            type="button"
-            className={cx('icon-btn', summaryOpen && 'is-active')}
-            aria-label="Summary"
-            aria-pressed={summaryOpen}
-            title="Summary"
-            onClick={toggleSummary}
-          >
-            <Sparkles size={18} />
-          </button>
-        )}
+        {!trashed && <SummaryToggle open={summaryOpen} onClick={toggleSummary} />}
         <Dropdown
           align="end"
           button={({ ref, open, toggle }) => (

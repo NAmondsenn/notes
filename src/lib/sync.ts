@@ -17,7 +17,6 @@ import { uid } from './util'
 export type SyncState =
   | 'off' // not served by a Notes server
   | 'locked' // signed out
-  | 'gate' // something in front of the server (e.g. Cloudflare Access) wants a sign-in
   | 'syncing'
   | 'synced'
   | 'offline'
@@ -152,7 +151,7 @@ async function flushEditors() {
 
 /* ---------- Pictures ---------- */
 
-type Outcome = 'ok' | 'offline' | 'locked' | 'gate' | 'error'
+type Outcome = 'ok' | 'offline' | 'locked' | 'error'
 
 const WANTED = 'folio.assets.wanted'
 const wantedKey = () => accountKey(WANTED, accountId ?? '')
@@ -283,7 +282,8 @@ async function assetRequest(method: string, id: string, body?: BodyInit, type?: 
   } catch {
     return 'offline'
   }
-  if (res.type === 'opaqueredirect') return 'gate'
+  // Nothing redirects the API now: a redirect is something odd on the way, so it counts as not reaching the server.
+  if (res.type === 'opaqueredirect') return 'offline'
   if (res.status === 401 || res.status === 403) return checkSignedIn()
   if (method === 'PUT' && res.status === 507 && !toldNoSpace) {
     // The account is over its picture limit: say so once, and the picture stays here.
@@ -428,7 +428,7 @@ async function run(): Promise<void> {
       break
     }
     if (res.type === 'opaqueredirect') {
-      setState('gate')
+      setState('offline')
       break
     }
     if (res.status === 401 || res.status === 403) {
@@ -505,14 +505,6 @@ function poke() {
   if (!accountId || !saved.available || state === 'locked') return
   window.clearTimeout(timer)
   timer = window.setTimeout(() => void syncNow(), 2500)
-}
-
-/**
- * Leave the app briefly so that whatever guards the server can ask for a
- * sign-in; the server then sends the browser straight back.
- */
-export function passGate() {
-  window.location.assign(`${API}/return`)
 }
 
 /** Start syncing for this account, and keep it up while the app is open. */

@@ -8,6 +8,7 @@ import {
   CloudOff,
   Copy,
   Download,
+  ExternalLink,
   FileText,
   FileUp,
   FolderInput,
@@ -31,6 +32,7 @@ import {
   X,
 } from 'lucide-react'
 import { ACCENTS } from '../lib/accent'
+import type { Account } from '../lib/account'
 import { useFolderDrag } from '../lib/folderDrag'
 import { folderPathLabel, folderTree, type FolderNode } from '../lib/folders'
 import type { Library } from '../lib/library'
@@ -46,6 +48,9 @@ import { Dropdown, MenuDivider, MenuItem, MenuLabel, MoreButton } from './Popove
 
 export interface SidebarProps {
   lib: Library
+  /** Who is signed in, and where their Tidal account page is (when the server has said). */
+  account: Account
+  tidalUrl: string | null
   currentId: string | null
   /** The subject whose Key facts page is open, if one is. */
   keyFactsId: string | null
@@ -92,8 +97,7 @@ const PINNED = '__pinned__'
 const TAGS = '__tags__'
 
 const SYNC_LABELS: Record<Exclude<SyncState, 'off'>, { label: string; icon: typeof Sun; action?: boolean; spin?: boolean }> = {
-  locked: { label: 'Sign in to sync', icon: KeyRound, action: true },
-  gate: { label: 'Sign in again to sync', icon: KeyRound, action: true },
+  locked: { label: 'Signed out', icon: KeyRound, action: true },
   syncing: { label: 'Syncing…', icon: RefreshCw, spin: true },
   synced: { label: 'Synced', icon: CloudCheck },
   offline: { label: 'Offline. Saved on this device', icon: CloudOff },
@@ -634,16 +638,10 @@ export function Sidebar(props: SidebarProps) {
                   label="Keyboard shortcuts"
                   onSelect={run(props.onShortcuts)}
                 />
-                {props.sync !== 'off' && props.sync !== 'locked' && (
-                  <>
-                    <MenuDivider />
-                    <MenuItem
-                      icon={<LogOut size={16} />}
-                      label="Stop syncing on this device"
-                      onSelect={run(props.onSignOut)}
-                    />
-                  </>
-                )}
+                <MenuDivider />
+                <MenuLabel>Signed in as {props.account.displayName}</MenuLabel>
+                {props.tidalUrl && <MenuItem icon={<ExternalLink size={16} />} href={props.tidalUrl} label="Your Tidal account" onSelect={close} />}
+                <MenuItem icon={<LogOut size={16} />} label="Sign out" onSelect={run(props.onSignOut)} />
               </>
             )
           }}
