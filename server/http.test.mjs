@@ -1,7 +1,7 @@
 // The cookie, origin and rate-limit helpers. Run with: npm run test:server
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { isHttps, cookiesOf, setCookie, sameOrigin, rateLimit } from './http.mjs'
+import { isHttps, cookiesOf, setCookie, sameOrigin, rateLimit, addressOf } from './http.mjs'
 
 const req = (headers = {}) => ({ headers })
 
@@ -65,4 +65,27 @@ test('rateLimit allows max takes per key in a window, then again after it', () =
   assert.equal(limit.take('b', 20), true)
   assert.equal(limit.take('a', 1005), true)
   assert.equal(limit.take('a', 1006), false)
+})
+
+/** A request as addressOf sees it: the peer, this server's own address on that connection, and the headers. */
+const from = (peer, headers = {}, local = '10.0.0.5') => ({ socket: { remoteAddress: peer, localAddress: local }, headers })
+
+test('addressOf believes cf-connecting-ip from a loopback peer only', () => {
+  for (const peer of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
+    assert.equal(addressOf(from(peer, { 'cf-connecting-ip': '198.51.100.7' })), '198.51.100.7', peer)
+  }
+  assert.equal(addressOf(from('127.0.0.1')), '127.0.0.1', 'no header: the peer')
+})
+
+test('addressOf ignores the header from any other peer, so a new value each try does not dodge the limit', () => {
+  for (const peer of ['10.0.0.9', '127.0.0.2', '198.51.100.1', '2001:db8::1', 'unknown']) {
+    assert.equal(addressOf(from(peer, { 'cf-connecting-ip': '203.0.113.1' })), peer, peer)
+    assert.equal(addressOf(from(peer, { 'cf-connecting-ip': '203.0.113.2' })), peer, peer)
+  }
+  assert.equal(addressOf({ socket: {}, headers: { 'cf-connecting-ip': '203.0.113.1' } }), 'unknown', 'no peer at all')
+})
+
+test("addressOf believes a tunnel on this machine that reaches the server by the machine's own address", () => {
+  assert.equal(addressOf(from('10.0.0.5', { 'cf-connecting-ip': '198.51.100.7' }, '10.0.0.5')), '198.51.100.7')
+  assert.equal(addressOf(from('10.0.0.6', { 'cf-connecting-ip': '198.51.100.7' }, '10.0.0.5')), '10.0.0.6', 'another machine on the same network is not this one')
 })

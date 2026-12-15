@@ -347,3 +347,93 @@ test('closeStore closes it, and the next storeFor opens the same folder afresh',
   assert.equal(second.id, first.id)
   assert.equal(second.counter, 1)
 })
+
+/* ---------- Pictures are never kept by the browser's HTTP cache ---------- */
+
+test('a picture is sent with no-store, so another account on the same browser cannot be given it from the cache', async (t) => {
+  const notes = await withNotes(t)
+  const admin = await signInAs(notes, tidal, ADMIN_ID)
+  const pic = picture(120)
+  assert.equal((await put(notes, admin, pic)).status, 201)
+  for (const method of ['GET', 'HEAD']) {
+    const res = await fetch(`${notes.base}/api/asset/${pic.id}`, { method, headers: { Cookie: admin } })
+    assert.equal(res.status, 200, method)
+    assert.equal(res.headers.get('cache-control'), 'no-store', method)
+  }
+})
+
+/* ---------- The page says whose data it is working on ---------- */
+
+test('a request that names another account than the session is answered 409 account_changed before anything is read or written', async (t) => {
+  const notes = await withNotes(t)
+  const admin = await signInAs(notes, tidal, ADMIN_ID)
+  const b = await newAccount(notes)
+  const wrongHeader = { 'X-Notes-Account': b.account.id }
+  const pic = picture(90)
+  const calls = [
+    ['POST', '/sync', { device: 'd', since: 0, changes: [noteChange('x1', 'MUST-NOT-LAND')] }],
+    ['GET', `/asset/${pic.id}`],
+    ['HEAD', `/asset/${pic.id}`],
+    ['GET', '/storage'],
+    ['GET', '/tidal'],
+    ['GET', '/summary?note=n'],
+  ]
+  for (const [method, route, body] of calls) {
+    const res = await api(notes, admin, method, route, body, wrongHeader)
+    assert.equal(res.status, 409, `${method} ${route}`)
+    if (method !== 'HEAD') assert.deepEqual(res.json, { error: 'account_changed' }, `${method} ${route}`)
+  }
+  // A picture whose bytes don't match its name would be 422 if the body were looked at: it is not.
+  const put409 = await fetch(`${notes.base}/api/asset/${pic.id}`, {
+    method: 'PUT',
+    headers: { Cookie: admin, 'Content-Type': 'image/png', ...wrongHeader },
+    body: Buffer.from('not the picture'),
+  })
+  assert.equal(put409.status, 409)
+  assert.equal((await head(notes, admin, pic.id)).status, 404, 'nothing was stored')
+  const seen = await sync(notes, admin, { since: 0, changes: [] })
+  assert.ok(!seen.text.includes('MUST-NOT-LAND'), 'nothing was written to his notes')
+  assert.equal(seen.json.changes.length, 0)
+  assert.ok(!fs.existsSync(path.join(notes.dataDir, 'accounts', b.account.id, 'records')), 'nor opened for the other account')
+})
+
+test('the right account id, or none at all, is served as before; signed out is still 401', async (t) => {
+  const notes = await withNotes(t)
+  const b = await newAccount(notes)
+  const own = { 'X-Notes-Account': b.account.id }
+  assert.equal((await api(notes, b.cookie, 'POST', '/sync', { device: 'd', since: 0, changes: [] }, own)).status, 200)
+  assert.equal((await api(notes, b.cookie, 'GET', '/storage', undefined, own)).status, 200)
+  assert.equal((await api(notes, b.cookie, 'POST', '/sync', { device: 'd', since: 0, changes: [] })).status, 200, 'no header: a script or an older page')
+  // Nobody signed in: the answer is about the session, as it always was.
+  assert.equal((await api(notes, null, 'GET', '/storage', undefined, own)).status, 401)
+  assert.equal((await api(notes, 'notes_session=nonsense', 'GET', '/storage', undefined, own)).status, 401)
+})
+
+/* ---------- The admin's folder is always openable ---------- */
+
+test("the admin's folder opens even when his entry says it was deleted", async (t) => {
+  const dir = tempFolder()
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const first = await openIn(dir)
+  await first.storeFor(ADMIN_ID)
+  await first.closeAll()
+  const other = crypto.randomUUID()
+  const gone = { status: 'approved', username: 'someone', displayName: 'Someone', ended: { reason: 'deleted', at: T } }
+  fs.writeFileSync(path.join(dir, 'accounts.json'), JSON.stringify({ accounts: { [ADMIN_ID]: gone, [other]: gone } }))
+  const accounts = await openIn(dir)
+  t.after(() => accounts.closeAll())
+  assert.equal(accounts.get(ADMIN_ID).ended.reason, 'deleted', 'the stored ending was read')
+  assert.ok(await accounts.storeFor(ADMIN_ID), 'his store opens')
+  // Anyone else with the same ending is still refused.
+  await assert.rejects(accounts.storeFor(other), (err) => err.status === 401)
+})
+
+test("the server starts, and serves his notes, when a stored ending says the admin was deleted", async (t) => {
+  const notes = await withNotes(t)
+  await notes.stop({ keep: true })
+  const file = path.join(notes.dataDir, 'accounts.json')
+  fs.writeFileSync(file, JSON.stringify({ accounts: { [ADMIN_ID]: { status: 'approved', username: 'nathaniel', displayName: 'Nathaniel', ended: { reason: 'deleted', at: T } } } }))
+  const again = await startNotes({}, { tidal, dir: notes.dir })
+  t.after(() => again.stop())
+  assert.match(again.output(), /Notes is running/)
+})

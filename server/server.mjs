@@ -287,7 +287,8 @@ async function asset(store, req, res, id, { limit = null } = {}) {
     res.writeHead(200, {
       'Content-Type': type || 'application/octet-stream',
       'Content-Length': stat.size,
-      'Cache-Control': 'private, max-age=31536000, immutable',
+      // Never kept by the browser: on a shared device another account must not be given this picture from the cache by its name.
+      'Cache-Control': 'no-store',
       ...SECURITY_HEADERS,
     })
     if (req.method === 'HEAD') return res.end()
@@ -512,6 +513,10 @@ async function api(req, res, route) {
   const who = sessionFor(req, res)
   const entry = who && accounts.get(who.accountId)
   if (!entry) return send(res, 401, { error: 'Sign in first.' })
+  // The page says which account it is working for. If the cookie has changed hands under it (another tab signed in as
+  // someone else), nothing is read or written, so this account's notes can never land in that one.
+  const claimed = req.headers['x-notes-account']
+  if (claimed !== undefined && claimed !== who.accountId) return send(res, 409, { error: 'account_changed' })
   if (entry.status === 'pending') return send(res, 403, { error: 'Your account is waiting for approval.' })
   if (entry.status !== 'approved') return send(res, 401, { error: 'Sign in first.' })
   // Summaries are made with the admin's GetFlashed key, so they are his alone.

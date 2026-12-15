@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { startFakeTidal } from './testing/fake-tidal.mjs'
 import { ADMIN_ID, startNotes, signInAs, api, cookiesSet } from './testing/rig.mjs'
@@ -131,6 +132,53 @@ test('the limit is for each visitor through the tunnel, and the header means not
   assert.equal(busy.headers.get('location'), '/?signin=failed&reason=busy')
   const other = await start(notes, 'via=password', { 'cf-connecting-ip': '198.51.100.2' })
   assert.ok(other.headers.get('location').startsWith('http://tidal.test/connect'), 'another visitor is not limited')
+})
+
+/** One /auth/start from a chosen local address, claiming to be `as` through the tunnel's header. Resolves to the Location. */
+function startFrom(base, { from, as } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(`${base}/auth/start?via=password`, { localAddress: from, headers: as ? { 'cf-connecting-ip': as } : {} }, async (res) => {
+      for await (const chunk of res) void chunk
+      resolve(res.headers.location)
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
+const BUSY = '/?signin=failed&reason=busy'
+
+test('a connection from elsewhere cannot name a new visitor each try to dodge the start limit', async (t) => {
+  const notes = await withNotes(t)
+  // 127.0.0.2 stands in for someone on the LAN: it is not the tunnel's address (127.0.0.1) or the server's own.
+  const places = []
+  try {
+    for (let i = 1; i <= 31; i++) places.push(await startFrom(notes.base, { from: '127.0.0.2', as: `198.51.100.${i}` }))
+  } catch (err) {
+    if (err.code === 'EADDRNOTAVAIL') return t.skip('this machine cannot connect from 127.0.0.2')
+    throw err
+  }
+  assert.equal(places.filter((p) => p.startsWith('http://tidal.test/connect')).length, 30, 'the header is ignored, so thirty starts use the limit up')
+  assert.equal(places[30], BUSY)
+})
+
+test('through the tunnel each visitor has a limit of their own', async (t) => {
+  const notes = await withNotes(t)
+  for (let i = 0; i < 30; i++) await startFrom(notes.base, { as: '198.51.100.1' })
+  assert.equal(await startFrom(notes.base, { as: '198.51.100.1' }), BUSY)
+  assert.ok((await startFrom(notes.base, { as: '198.51.100.2' })).startsWith('http://tidal.test/connect'))
+})
+
+test("a tunnel that reaches the server by this machine's LAN address is believed too", async (t) => {
+  const lan = Object.values(os.networkInterfaces())
+    .flat()
+    .find((a) => a && a.family === 'IPv4' && !a.internal)?.address
+  if (!lan) return t.skip('this machine has no address besides loopback')
+  // A tunnel on the server's own machine pointed at http://<this machine's address>:<port>.
+  const notes = await withNotes(t, { HOST: '0.0.0.0' })
+  const base = notes.base.replace('127.0.0.1', lan)
+  for (let i = 0; i < 30; i++) await startFrom(base, { as: '198.51.100.1' })
+  assert.equal(await startFrom(base, { as: '198.51.100.1' }), BUSY)
+  assert.ok((await startFrom(base, { as: '198.51.100.2' })).startsWith('http://tidal.test/connect'), 'another visitor is not limited')
 })
 
 test('a full sign-in sets notes_session and /api/me names the account', async (t) => {
