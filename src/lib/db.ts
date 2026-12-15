@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+import { databaseNames } from './account'
 import { assets, base64Of, bytesFromBase64, refsIn } from './assets'
 import type { Backup, NoteDoc, NoteMeta, Notebook } from './types'
 import { uid } from './util'
@@ -60,7 +61,7 @@ function pending(kind: RecordKind, id: string, deleted = false): OutboxEntry {
 let handle: Promise<IDBPDatabase<FolioDB>> | null = null
 
 function db() {
-  return (handle ??= openDB<FolioDB>('folio', 2, {
+  return (handle ??= openDB<FolioDB>(databaseNames().notes, 2, {
     async upgrade(d, oldVersion, _newVersion, tx) {
       if (oldVersion < 1) {
         d.createObjectStore('notebooks', { keyPath: 'id' })
@@ -116,6 +117,18 @@ function sameNote(meta: NoteMeta, content: NoteDoc['content'] | undefined, remot
 }
 
 export const store = {
+  /** Lets go of the open database, so another can be opened or this one deleted. */
+  async close(): Promise<void> {
+    const open = handle
+    handle = null
+    if (open) (await open.catch(() => null))?.close()
+  },
+
+  /** How many changes are waiting to be sent to the server. */
+  async unsentCount(): Promise<number> {
+    return (await db()).count('outbox')
+  },
+
   async loadAll(): Promise<{ notebooks: Notebook[]; notes: NoteMeta[] }> {
     const d = await db()
     const [notebooks, notes] = await Promise.all([d.getAll('notebooks'), d.getAll('notes')])

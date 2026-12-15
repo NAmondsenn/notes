@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { accountKey, fetchMe, type Account } from './account'
 import { assets, onNewAsset } from './assets'
 import { onLocalChange, store, type Accepted, type RemoteChange } from './db'
 import { uid } from './util'
@@ -15,7 +16,7 @@ import { uid } from './util'
 
 export type SyncState =
   | 'off' // not served by a Notes server
-  | 'locked' // needs the server password
+  | 'locked' // signed out
   | 'gate' // something in front of the server (e.g. Cloudflare Access) wants a sign-in
   | 'syncing'
   | 'synced'
@@ -25,8 +26,6 @@ export type SyncState =
 interface Saved {
   /** Whether this app has ever found a sync server at its own address. */
   available: boolean
-  /** Sign-in token from the server. The password itself is never stored. */
-  token: string | null
   /** Identifies this browser to the server. */
   device: string
   /** Which server `seq` belongs to. */
@@ -54,32 +53,44 @@ const KEY = 'folio.sync'
 const API = `${import.meta.env.BASE_URL}api`
 const MAX_PUSH_CHARS = 6_000_000
 
-function load(): Saved {
-  const fresh: Saved = { available: false, token: null, device: uid(), server: null, seq: 0 }
+/** The signed-in account. Nothing here syncs until `startSync` has been told who it is. */
+let accountId: string | null = null
+
+function load(id: string): Saved {
+  const fresh: Saved = { available: false, device: uid(), server: null, seq: 0 }
   try {
-    const raw = localStorage.getItem(KEY)
-    if (raw) return { ...fresh, ...(JSON.parse(raw) as Partial<Saved>) }
+    const raw = localStorage.getItem(accountKey(KEY, id))
+    if (raw) {
+      const { available, device, server, seq } = JSON.parse(raw) as Partial<Saved>
+      return {
+        available: available === true,
+        device: typeof device === 'string' ? device : fresh.device,
+        server: typeof server === 'string' ? server : null,
+        seq: typeof seq === 'number' ? seq : 0,
+      }
+    }
   } catch {
     // Fall through to a fresh state.
   }
   return fresh
 }
 
-let saved = load()
+let saved: Saved = { available: false, device: '', server: null, seq: 0 }
 
 function persist(patch: Partial<Saved>) {
   saved = { ...saved, ...patch }
+  if (!accountId) return
   try {
-    localStorage.setItem(KEY, JSON.stringify(saved))
+    localStorage.setItem(accountKey(KEY, accountId), JSON.stringify(saved))
   } catch {
     // Without storage, sync simply starts over next time.
   }
 }
 
-persist({})
-
-let state: SyncState = saved.available ? (saved.token ? 'offline' : 'locked') : 'off'
+let state: SyncState = 'off'
 const stateListeners = new Set<() => void>()
+const signedOutListeners = new Set<() => void>()
+const noticeListeners = new Set<(text: string) => void>()
 const remoteListeners = new Set<(update: RemoteUpdate) => void>()
 const editorFlushers = new Set<() => Promise<void>>()
 const replaced = new Set<string>()
@@ -98,6 +109,18 @@ export function useSyncState(): SyncState {
     },
     () => state,
   )
+}
+
+/** Be told when the server says this device is no longer signed in. */
+export function onSignedOut(fn: () => void): () => void {
+  signedOutListeners.add(fn)
+  return () => signedOutListeners.delete(fn)
+}
+
+/** Be told something the person should read about syncing (for now, a picture refused for lack of space). */
+export function onSyncNotice(fn: (text: string) => void): () => void {
+  noticeListeners.add(fn)
+  return () => noticeListeners.delete(fn)
 }
 
 export function onRemoteUpdate(fn: (update: RemoteUpdate) => void): () => void {
@@ -132,12 +155,13 @@ async function flushEditors() {
 type Outcome = 'ok' | 'offline' | 'locked' | 'gate' | 'error'
 
 const WANTED = 'folio.assets.wanted'
+const wantedKey = () => accountKey(WANTED, accountId ?? '')
 const assetListeners = new Set<(ids: string[]) => void>()
 
 /** Pictures that notes on this device refer to but that have not been fetched yet. */
 function wanted(): Set<string> {
   try {
-    const list = JSON.parse(localStorage.getItem(WANTED) ?? 'null') as unknown
+    const list = JSON.parse(localStorage.getItem(wantedKey()) ?? 'null') as unknown
     if (Array.isArray(list)) return new Set(list.filter((id): id is string => typeof id === 'string'))
   } catch {
     // Fall through: look at every note again.
@@ -147,7 +171,7 @@ function wanted(): Set<string> {
 
 function saveWanted(ids: Set<string>) {
   try {
-    localStorage.setItem(WANTED, JSON.stringify([...ids]))
+    localStorage.setItem(wantedKey(), JSON.stringify([...ids]))
   } catch {
     // They will be looked for again when a note that needs them is opened.
   }
@@ -166,26 +190,58 @@ export interface StorageInfo {
   available: number
 }
 
-/** Calls this server's API as the signed-in device; null when there is no server or no sign-in. */
+/**
+ * A 401 means the session may have ended and a 403 that the account may be waiting for approval. Neither is taken
+ * at its word: the server is asked who is signed in, and only its answer signs anyone out. Gives 'locked' when the
+ * account is gone, 'offline' when that couldn't be found out, and 'error' when it is still signed in.
+ */
+type Refusal = 'locked' | 'offline' | 'error'
+let asking: Promise<Refusal> | null = null
+let toldSignedOut = false
+
+function checkSignedIn(): Promise<Refusal> {
+  return (asking ??= (async (): Promise<Refusal> => {
+    try {
+      const me = await fetchMe()
+      if (me === 'offline') return 'offline'
+      if (me.account === null) {
+        if (!toldSignedOut) {
+          toldSignedOut = true
+          signedOutListeners.forEach((fn) => fn())
+        }
+        return 'locked'
+      }
+      if (me.account.status === 'pending') window.location.reload()
+      return 'error'
+    } finally {
+      asking = null
+    }
+  })())
+}
+
+/** Looks at a reply for the two statuses that mean the sign-in may have changed. */
+function watch(res: Response): Response {
+  if (res.status === 401 || res.status === 403) {
+    void checkSignedIn().then((outcome) => {
+      if (outcome === 'locked') setState('locked')
+    })
+  }
+  return res
+}
+
+/** Calls this server's API as the signed-in account (the session is a cookie); null when there is no server. */
 export async function serverFetch(path: string, init: RequestInit = {}): Promise<Response | null> {
-  if (!saved.available || !saved.token) return null
-  return fetch(`${API}${path}`, {
-    ...init,
-    redirect: 'manual',
-    cache: 'no-store',
-    headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${saved.token}` },
-  })
+  if (!accountId || !saved.available) return null
+  const res = await fetch(`${API}${path}`, { ...init, redirect: 'manual', cache: 'no-store', credentials: 'same-origin' })
+  return watch(res)
 }
 
 /** How full the server's notes disk is, or null if there is no server or it can't be reached. */
 export async function fetchStorage(): Promise<StorageInfo | null> {
-  if (!saved.available || !saved.token) return null
+  if (!accountId || !saved.available) return null
   try {
-    const res = await fetch(`${API}/storage`, {
-      headers: { Authorization: `Bearer ${saved.token}` },
-      redirect: 'manual',
-      cache: 'no-store',
-    })
+    const res = await fetch(`${API}/storage`, { redirect: 'manual', cache: 'no-store', credentials: 'same-origin' })
+    watch(res)
     if (!res.ok) return null
     const b = (await res.json()) as Partial<StorageInfo>
     if (typeof b.total !== 'number' || typeof b.used !== 'number') return null
@@ -201,8 +257,10 @@ export function needAssets(ids: string[]) {
   const list = wanted()
   ids.forEach((id) => list.add(id))
   saveWanted(list)
-  if (saved.available && saved.token) void syncNow()
+  if (accountId && saved.available) void syncNow()
 }
+
+let toldNoSpace = false
 
 async function assetRequest(method: string, id: string, body?: BodyInit, type?: string): Promise<Response | Outcome> {
   let res: Response
@@ -210,14 +268,21 @@ async function assetRequest(method: string, id: string, body?: BodyInit, type?: 
     res = await fetch(`${API}/asset/${id}`, {
       method,
       redirect: 'manual',
-      headers: { Authorization: `Bearer ${saved.token}`, ...(type ? { 'Content-Type': type } : {}) },
+      credentials: 'same-origin',
+      headers: type ? { 'Content-Type': type } : undefined,
       body,
     })
   } catch {
     return 'offline'
   }
   if (res.type === 'opaqueredirect') return 'gate'
-  if (res.status === 401) return 'locked'
+  if (res.status === 401 || res.status === 403) return checkSignedIn()
+  if (method === 'PUT' && res.status === 507 && !toldNoSpace) {
+    // The account is over its picture limit: say so once, and the picture stays here.
+    toldNoSpace = true
+    const said = (await res.clone().json().catch(() => null)) as { error?: unknown } | null
+    if (typeof said?.error === 'string') noticeListeners.forEach((fn) => fn(said.error as string))
+  }
   return res
 }
 
@@ -306,10 +371,7 @@ let timer = 0
 
 async function run(): Promise<void> {
   if (!saved.available && !(await findServer())) return
-  if (!saved.token) {
-    setState('locked')
-    return
-  }
+  if (state === 'locked') return
 
   setState('syncing')
   const changed = new Set<string>()
@@ -318,7 +380,7 @@ async function run(): Promise<void> {
   // The first sync after pictures began to be stored separately looks through every note for ones to fetch.
   let scanned = false
   try {
-    scanned = localStorage.getItem(WANTED) != null
+    scanned = localStorage.getItem(wantedKey()) != null
   } catch {
     scanned = true
   }
@@ -329,7 +391,6 @@ async function run(): Promise<void> {
     await flushEditors()
     const sent = await sendAssets()
     if (sent !== 'ok') {
-      if (sent === 'locked') persist({ token: null })
       setState(sent)
       break
     }
@@ -343,7 +404,8 @@ async function run(): Promise<void> {
       res = await fetch(`${API}/sync`, {
         method: 'POST',
         redirect: 'manual',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${saved.token}` },
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
         body,
       })
     } catch {
@@ -354,9 +416,8 @@ async function run(): Promise<void> {
       setState('gate')
       break
     }
-    if (res.status === 401) {
-      persist({ token: null })
-      setState('locked')
+    if (res.status === 401 || res.status === 403) {
+      setState(await checkSignedIn())
       break
     }
     if (res.status === 409) {
@@ -387,7 +448,6 @@ async function run(): Promise<void> {
 
   if (finished) {
     const fetched = await fetchAssets(await store.docRefs([...changed]))
-    if (fetched === 'locked') persist({ token: null })
     setState(fetched === 'ok' ? 'synced' : fetched)
   }
   if (state === 'syncing') setState('synced')
@@ -409,7 +469,7 @@ export async function syncNow(): Promise<void> {
     do {
       again = false
       await run()
-    } while (again && saved.token)
+    } while (again && state !== 'locked')
   } catch (err) {
     console.error(err)
     setState('error')
@@ -420,43 +480,9 @@ export async function syncNow(): Promise<void> {
 
 /** Something changed on this device: sync shortly, once typing pauses. */
 function poke() {
-  if (!saved.available || !saved.token) return
+  if (!accountId || !saved.available || state === 'locked') return
   window.clearTimeout(timer)
   timer = window.setTimeout(() => void syncNow(), 2500)
-}
-
-export type SignInResult = 'ok' | 'wrong' | 'blocked' | 'unreachable'
-
-/** Exchange the server password for a token kept on this device. */
-export async function signIn(password: string): Promise<SignInResult> {
-  let res: Response
-  try {
-    res = await fetch(`${API}/login`, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password, device: saved.device }),
-    })
-  } catch {
-    return 'unreachable'
-  }
-  if (res.type === 'opaqueredirect') {
-    setState('gate')
-    return 'unreachable'
-  }
-  if (res.status === 401) return 'wrong'
-  if (res.status === 429) return 'blocked'
-  if (!res.ok) return 'unreachable'
-  const body = (await res.json()) as { token: string }
-  persist({ token: body.token })
-  void syncNow()
-  return 'ok'
-}
-
-/** Stop syncing on this device. Notes already here stay here. */
-export function signOut() {
-  persist({ token: null })
-  setState(saved.available ? 'locked' : 'off')
 }
 
 /**
@@ -467,13 +493,19 @@ export function passGate() {
   window.location.assign(`${API}/return`)
 }
 
-/** Start syncing, and keep it up while the app is open. */
-export function startSync(): () => void {
+/** Start syncing for this account, and keep it up while the app is open. */
+export function startSync(account: Account): () => void {
+  accountId = account.id
+  saved = load(account.id)
+  // The page was just served by this server, so it is there.
+  persist({ available: true })
+  toldSignedOut = false
+  if (state === 'off' || state === 'locked') setState('offline')
   onLocalChange(poke)
   onNewAsset(poke)
   void syncNow()
   const wake = () => {
-    if (saved.available && document.visibilityState === 'visible') void syncNow()
+    if (state !== 'locked' && document.visibilityState === 'visible') void syncNow()
   }
   const interval = window.setInterval(wake, 30_000)
   document.addEventListener('visibilitychange', wake)

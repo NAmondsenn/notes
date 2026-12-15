@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import { AccountContext, boot } from './lib/account'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import './fonts.css'
 import './styles.css'
@@ -31,10 +32,27 @@ if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
   })
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </StrictMode>,
-)
+async function start() {
+  const b = await boot(location.search)
+  const root = createRoot(document.getElementById('root')!)
+  if (b.kind === 'front') {
+    // The sign-in page replaces this.
+    root.render(<p>Signed out.</p>)
+    return
+  }
+  root.render(
+    <StrictMode>
+      <ErrorBoundary>
+        <AccountContext.Provider value={b.account}>
+          <App account={b.account} tidalUrl={b.tidalUrl} />
+        </AccountContext.Provider>
+      </ErrorBoundary>
+    </StrictMode>,
+  )
+}
+
+start().catch((err) => {
+  // Starting failed before the app opened: nothing was changed, so a reload can try again.
+  console.error(err)
+  createRoot(document.getElementById('root')!).render(<p>Notes could not start. Reload to try again.</p>)
+})

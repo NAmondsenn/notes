@@ -37,6 +37,7 @@ beforeEach(async () => {
   globalThis.indexedDB = new IDBFactory()
   localStorage.clear()
   mods = { library: await import('./library'), db: await import('./db') }
+  ;(await import('./account')).setDatabases({ notes: 'folio', assets: 'folio-assets' })
 })
 
 afterEach(async () => {

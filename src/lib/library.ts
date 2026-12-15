@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { JSONContent } from '@tiptap/core'
+import { accountKey, openAccountId } from './account'
 import { store } from './db'
 import { canMoveFolder, subtreeIds } from './folders'
 import type { NoteMeta, Notebook } from './types'
@@ -78,9 +79,15 @@ const WELCOME_NOTEBOOK_ID = 'welcome-notebook'
 const WELCOME_NOTE_ID = 'welcome-note'
 const SEEDED = 'folio.seeded'
 
+/** Each account's database is seeded once; the key says which. */
+function seededKey(): string {
+  const id = openAccountId()
+  return id ? accountKey(SEEDED, id) : SEEDED
+}
+
 function alreadySeeded(): boolean {
   try {
-    return localStorage.getItem(SEEDED) != null
+    return localStorage.getItem(seededKey()) != null
   } catch {
     return false
   }
@@ -88,7 +95,7 @@ function alreadySeeded(): boolean {
 
 function markSeeded() {
   try {
-    localStorage.setItem(SEEDED, '1')
+    localStorage.setItem(seededKey(), '1')
   } catch {
     // Without storage the welcome note may simply come back on an empty device.
   }

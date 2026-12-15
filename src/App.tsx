@@ -7,11 +7,12 @@ import { Sidebar } from './components/Sidebar'
 import { Switcher } from './components/Switcher'
 import { TidalPill } from './components/TidalPill'
 import { NoteView } from './editor/NoteView'
+import type { Account } from './lib/account'
 import { applyAccent, DEFAULT_ACCENT } from './lib/accent'
 import { readBackup, store } from './lib/db'
 import { useLibrary, type NewNote } from './lib/library'
 import { useSummaryCleanup } from './lib/summary'
-import { onRemoteUpdate, passGate, signIn, signOut, startSync, syncNow, useSyncState } from './lib/sync'
+import { onRemoteUpdate, passGate, startSync, syncNow, useSyncState } from './lib/sync'
 import { canMoveFolder, folderChoices, folderDeleteBody, folderPath, topFolderOf } from './lib/folders'
 import { TEMPLATES, TEMPLATES_NOTEBOOK, fromTemplate, templatesNotebook } from './lib/templates'
 import type { NoteMeta, Notebook, SortMode, ThemeMode } from './lib/types'
@@ -31,7 +32,12 @@ function applyTheme(theme: ThemeMode) {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', bar || '#ffffff')
 }
 
-export default function App() {
+export interface AppProps {
+  account: Account
+  tidalUrl: string | null
+}
+
+export default function App({ account }: AppProps) {
   const [toasts, setToasts] = useState<Toast[]>([])
   const toastId = useRef(0)
   const notify = useCallback((text: string) => {
@@ -76,23 +82,8 @@ export default function App() {
     return () => media.removeEventListener('change', onChange)
   }, [theme])
 
-  const askForPassword = useEvent(() => {
-    setDialog({
-      kind: 'prompt',
-      title: 'Sign in to sync',
-      body: 'Enter the password you set on your Notes server. Your notes will then stay in step across your devices.',
-      label: 'Server password',
-      secret: true,
-      confirm: 'Sign in',
-      cancel: 'Not now',
-      onSubmit: async (password) => {
-        const result = await signIn(password)
-        if (result === 'wrong') notify('That password was not accepted.')
-        else if (result === 'blocked') notify('Too many attempts. Try again in a few minutes.')
-        else if (result === 'unreachable') notify('Could not reach the server. Check your connection.')
-      },
-    })
-  })
+  // Signing in again and signing out come with the account screens; until then the page starts over, which asks the server who is signed in.
+  const askForPassword = useEvent(() => window.location.reload())
 
   // Sync starts once the notes are loaded. Changes from other devices refresh
   // the lists, and reopen the current note if it was one of them.
@@ -106,14 +97,14 @@ export default function App() {
         notify('A note was changed on two devices. The version from this device was kept as a copy.')
       }
     })
-    const stopSync = startSync()
+    const stopSync = startSync(account)
     return () => {
       stopListening()
       stopSync()
     }
-  }, [lib.ready, lib.reload, currentIdRef, notify])
+  }, [lib.ready, lib.reload, currentIdRef, notify, account])
 
-  // The first time a server is found, offer to sign in.
+  // The server ended this session: start over, which shows the sign-in page and keeps any unsent changes.
   const offered = useRef(false)
   useEffect(() => {
     if (sync !== 'locked' || offered.current) return
@@ -122,9 +113,8 @@ export default function App() {
   }, [sync, askForPassword])
 
   const stopSyncing = useEvent(() => {
-    // Having just chosen to stop, don't be asked to sign in again straight away.
     offered.current = true
-    signOut()
+    window.location.reload()
   })
 
   const onSyncClick = useEvent(() => {

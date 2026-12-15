@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
     // Relative base so the built app works from any URL or sub-folder.
     base: './',
     server: {
-      proxy: syncServer ? { '/api': syncServer } : undefined,
+      proxy: syncServer ? { '/api': syncServer, '/auth': syncServer } : undefined,
     },
     // The server tests run on node:test (npm run test:server), not vitest.
     test: { exclude: ['node_modules/**', 'dist/**', 'server/**'] },
@@ -45,8 +45,8 @@ export default defineConfig(({ mode }) => {
           globPatterns: ['**/*.{js,mjs,css,html,svg,png,woff2}'],
           globIgnores: ['pdfjs/**'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-          // Requests to the sync server must always reach the network.
-          navigateFallbackDenylist: [/\/api\//],
+          // Requests to the sync server and the sign-in pages must always reach the network.
+          navigateFallbackDenylist: [/\/api\//, /\/auth\//],
         },
       }),
     ],

@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+import { databaseNames } from './account'
 import type { NoteDoc } from './types'
 
 /**
@@ -37,7 +38,7 @@ let handle: Promise<IDBPDatabase<AssetDB>> | null = null
 
 // A database of its own, so the notes database keeps the layout older versions of the app expect.
 function db() {
-  return (handle ??= openDB<AssetDB>('folio-assets', 1, {
+  return (handle ??= openDB<AssetDB>(databaseNames().assets, 1, {
     upgrade(d) {
       d.createObjectStore('assets', { keyPath: 'id' })
       d.createObjectStore('waiting', { keyPath: 'id' })
@@ -190,6 +191,18 @@ export function refsIn(content: Content | undefined): string[] {
 }
 
 export const assets = {
+  /** Lets go of the open database, so another can be opened or this one deleted. */
+  async close(): Promise<void> {
+    const open = handle
+    handle = null
+    if (open) (await open.catch(() => null))?.close()
+  },
+
+  /** How many pictures are waiting to be sent to the server. */
+  async waitingCount(): Promise<number> {
+    return (await db()).count('waiting')
+  },
+
   /** Before a note is stored: move its pictures out, leaving references. */
   async pack(noteId: string, content: Content): Promise<Content> {
     const known = seenFor(noteId)
