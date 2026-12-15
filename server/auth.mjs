@@ -13,21 +13,17 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { SECURITY_HEADERS, addressOf, cookiesOf, setCookie } from './http.mjs'
 import { writeAtomic } from './store.mjs'
-import { ACCOUNT_ID } from './config.mjs'
-import { SESSION_DAYS } from './accounts.mjs'
+import { SESSION_DAYS, checkedAccount } from './accounts.mjs'
 
 export const SESSION_COOKIE = 'notes_session'
 export const FLOW_COOKIE = 'notes_flow'
 const FLOW_MS = 600_000
 const SESSION_SECS = SESSION_DAYS * 24 * 60 * 60
 const VIAS = new Set(['password', 'google', 'signup'])
-const STATUSES = new Set(['pending', 'approved', 'declined'])
-const ROLES = new Set(['admin', 'user'])
 // state, verifier, challenge, grant and session token are all 32 bytes in base64url.
 const B64_32 = /^[A-Za-z0-9_-]{43}$/
 // A code from Tidal is 32 bytes too; anything much longer is not one and is not sent on.
 const CODE = /^[A-Za-z0-9_-]{1,200}$/
-const NAME_MAX = 200
 
 const b64 = (value) => Buffer.from(value).toString('base64url')
 const mac = (key, payload) => crypto.createHmac('sha256', key).update(payload).digest()
@@ -124,17 +120,6 @@ export function sessionOf(req, accounts) {
 
 /** The cookie that holds a session, for `maxAgeSecs` from now (0 removes it). */
 export const sessionCookie = (req, token, maxAgeSecs = SESSION_SECS) => setCookie(req, SESSION_COOKIE, token, { path: '/', maxAgeSecs })
-
-/** What a good `account` from Tidal looks like, or null. Anything else is a refusal, so nothing odd is stored or used as a path. */
-function checkedAccount(account) {
-  if (!account || typeof account !== 'object') return null
-  const { id, username, displayName, status, role } = account
-  if (typeof id !== 'string' || !ACCOUNT_ID.test(id)) return null
-  if (typeof username !== 'string' || typeof displayName !== 'string') return null
-  if (username.length > NAME_MAX || displayName.length > NAME_MAX) return null
-  if (!STATUSES.has(status) || !ROLES.has(role)) return null
-  return { id, username, displayName, status, role }
-}
 
 /** GET /auth/callback?code&state. ctx: { config, flow, client, accounts, now? } */
 export async function authCallback(req, res, ctx) {

@@ -12,6 +12,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { openStore, writeAtomic, sha } from './store.mjs'
 import { ACCOUNT_ID } from './config.mjs'
+import { refusalOf } from './tidal-client.mjs'
 
 export const SESSION_DAYS = 90
 const DAY = 24 * 60 * 60 * 1000
@@ -21,6 +22,21 @@ const SLIDE_AFTER = DAY
 const KEEP_SESSIONS = 50
 const TOUCH_SAVE_EVERY = 60 * 60 * 1000
 const STATUSES = new Set(['pending', 'approved', 'declined'])
+const ROLES = new Set(['admin', 'user'])
+const NAME_MAX = 200
+// Tidal is asked about an account at most this often.
+const CHECK_EVERY = 60_000
+
+/** What a good `account` from Tidal looks like, or null. Anything else is a refusal, so nothing odd is stored or used as a path. */
+export function checkedAccount(account) {
+  if (!account || typeof account !== 'object') return null
+  const { id, username, displayName, status, role } = account
+  if (typeof id !== 'string' || !ACCOUNT_ID.test(id)) return null
+  if (typeof username !== 'string' || typeof displayName !== 'string') return null
+  if (username.length > NAME_MAX || displayName.length > NAME_MAX) return null
+  if (!STATUSES.has(status) || !ROLES.has(role)) return null
+  return { id, username, displayName, status, role }
+}
 
 /** The JSON in `file`, or `fallback` when there is no such file. A file that is there but is not what it should be stops the start. */
 async function readJson(file, fallback) {
@@ -42,7 +58,7 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 
 /**
  * @param {string} dataDir NOTES_DATA
- * @param {{ adminId: string, client?: object, now?: () => number, onNotebookChange?: (id: string) => void }} options `client` is the Tidal client (used by checkStatus from Task 6); `onNotebookChange` is told which account changed a notebook
+ * @param {{ adminId: string, client?: object, now?: () => number, onNotebookChange?: (id: string) => void }} options `client` is the Tidal client (used by checkStatus); `onNotebookChange` is told which account changed a notebook
  */
 export async function openAccounts(dataDir, { adminId, client, now = Date.now, onNotebookChange = () => {} }) {
   const ACCOUNTS = path.join(dataDir, 'accounts.json')
@@ -79,6 +95,53 @@ export async function openAccounts(dataDir, { adminId, client, now = Date.now, o
   // requests arriving together open it once.
   const ACCOUNTS_DIR = path.join(dataDir, 'accounts')
   const stores = new Map()
+  // A store that is being closed stays here until it has finished, so storeFor never opens a second store on the
+  // folder while the first can still write to it.
+  const closing = new Map()
+
+  // Checks with Tidal under way, by account, and the last reason a check was logged for (so a long outage is one line).
+  const checks = new Map()
+  const logged = new Map()
+  function logOnce(id, reason, line) {
+    if (logged.get(id) === reason) return
+    logged.set(id, reason)
+    console.log(line)
+  }
+
+  async function check(entry) {
+    const { id, grant } = entry
+    // Counted as a check whatever happens, so a Tidal that is down is asked again in a minute, not at every request.
+    entry.checkedAt = now()
+    let reply
+    try {
+      reply = await client.account(grant)
+    } catch (err) {
+      logOnce(id, 'unreachable', `Tidal could not be reached to check an account (${err?.name ?? 'error'}); sessions go on.`)
+      return
+    }
+    // The account may have signed in again (a new grant), ended or gone while Tidal was answering: that answer is about the old grant.
+    const current = accounts.get(id)
+    if (!current || current.grant !== grant || current.ended) return
+    const reason = refusalOf(reply)
+    if (reason) {
+      logged.delete(id)
+      console.log(`Tidal ended an account's access (${reason}); its sessions are signed out.`)
+      await self.endAccount(id, reason)
+      return
+    }
+    const account = reply?.status === 200 ? checkedAccount(reply.body?.account) : null
+    // A 200 that names another account, or a declined one (that is a refusal's job), is not believed.
+    if (!account || account.id !== id || account.status === 'declined') {
+      logOnce(id, `odd ${reply?.status}`, `Tidal answered an account check with something unexpected (${reply?.status}); nothing was changed.`)
+      return
+    }
+    logged.delete(id)
+    const changed = current.username !== account.username || current.displayName !== account.displayName || current.status !== account.status
+    current.username = account.username
+    current.displayName = account.displayName
+    current.status = account.status
+    if (changed) await save({ sessionsToo: false })
+  }
 
   function dropSessionsOf(id) {
     for (const [hash, s] of sessions) if (s.accountId === id) sessions.delete(hash)
@@ -160,8 +223,25 @@ export async function openAccounts(dataDir, { adminId, client, now = Date.now, o
       if (had) await save()
     },
 
-    /** Asks Tidal whether the account is still allowed. Task 6 fills this in. */
-    async checkStatus() {},
+    /**
+     * Asks Tidal about the account (key and grant), at most once a minute and one call at a time. A 200 updates the
+     * name and status; only an explicit refusal (revoked, declined, deleted) ends the sessions. A network error, a
+     * 5xx, a 401, a 403 "pending" or anything odd changes nothing but the time of the check, so Tidal being down
+     * never signs anyone out. Never rejects; the promise resolves when the check is over.
+     */
+    checkStatus(id) {
+      const running = checks.get(id)
+      if (running) return running
+      const entry = accounts.get(id)
+      if (!entry || entry.ended || !entry.grant) return Promise.resolve()
+      if (now() - entry.checkedAt < CHECK_EVERY) return Promise.resolve()
+      // A failed save must not become an unhandled rejection: most callers do not wait for the check.
+      const job = check(entry)
+        .catch((err) => console.error(`The status of an account could not be saved (${err.code ?? err.message}).`))
+        .finally(() => checks.delete(id))
+      checks.set(id, job)
+      return job
+    },
 
     /** Notes that the account was used. Saved at most once an hour. */
     touch(id) {
@@ -189,6 +269,9 @@ export async function openAccounts(dataDir, { adminId, client, now = Date.now, o
       if (typeof id !== 'string' || !ACCOUNT_ID.test(id)) return Promise.reject(new TypeError('The account id is not a lowercase UUID.'))
       const dir = path.join(ACCOUNTS_DIR, id)
       if (path.dirname(dir) !== ACCOUNTS_DIR) return Promise.reject(new TypeError('The account folder is outside accounts/.'))
+      // The folder is shut first by whoever is closing it; only then is it opened again.
+      const closingNow = closing.get(id)
+      if (closingNow) return closingNow.then(() => self.storeFor(id), () => self.storeFor(id))
       let opening = stores.get(id)
       if (!opening) {
         opening = openStore(dir, { onNotebookChange: () => onNotebookChange(id) })
@@ -201,13 +284,21 @@ export async function openAccounts(dataDir, { adminId, client, now = Date.now, o
       return opening
     },
 
-    /** Closes the account's store (after its pending changes) and forgets it; the next storeFor opens it afresh. */
-    async closeStore(id) {
+    /** Closes the account's store (after its pending changes) and forgets it; the next storeFor waits for that, then opens it afresh. */
+    closeStore(id) {
+      const running = closing.get(id)
+      if (running) return running
       const opening = stores.get(id)
-      if (!opening) return
+      if (!opening) return Promise.resolve()
       stores.delete(id)
-      const store = await opening.catch(() => null)
-      if (store) await store.inTurn(() => store.close())
+      // The close is the store's last turn: everything queued before it finishes first, and a request that still
+      // holds the store afterwards is refused with a 503, not left to fail on a shut log.
+      const job = (async () => {
+        const store = await opening.catch(() => null)
+        if (store) await store.inTurn(() => store.close())
+      })().finally(() => closing.delete(id))
+      closing.set(id, job)
+      return job
     },
 
     /** Closes every open store; the server does this on the way out. */

@@ -133,8 +133,14 @@ export async function openStore(dir, { onNotebookChange = () => {} } = {}) {
 
   /** Requests that change notes run one at a time. */
   let queue = Promise.resolve()
+  let closed = false
+  // A request that was handed this store just before it was closed is told so (503) instead of failing on a shut log.
+  // The check is inside the queue, so a turn queued behind the close is refused too.
   function inTurn(fn) {
-    const result = queue.then(fn)
+    const result = queue.then(() => {
+      if (closed) throw Object.assign(new Error('These notes were just closed. Try again.'), { status: 503 })
+      return fn()
+    })
     queue = result.catch(() => {})
     return result
   }
@@ -287,7 +293,10 @@ export async function openStore(dir, { onNotebookChange = () => {} } = {}) {
       pictureBytes += n
     },
     summaryFile,
-    close: () => log.close(),
+    close() {
+      closed = true
+      return log.close()
+    },
     // For the password code only.
     meta,
     saveMeta,

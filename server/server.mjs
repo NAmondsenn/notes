@@ -35,6 +35,7 @@ import { readConfig, describeSize } from './config.mjs'
 import { copyOldStore, MigrationError } from './migrate.mjs'
 import { tidalClient } from './tidal-client.mjs'
 import { openAccounts } from './accounts.mjs'
+import { startDeletedSweep } from './deleted.mjs'
 import { openFlowKey, flowCookie, authStart, authCallback, sessionOf, sessionToken, sessionCookie, SESSION_COOKIE } from './auth.mjs'
 
 // A start that cannot work until someone changes something exits with 78 (EX_CONFIG), and the service file tells
@@ -343,13 +344,27 @@ try {
 const startLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 30 })
 const authContext = { config, flow, limit: startLimit, client, accounts }
 
-/** The session behind the request, or null. A session that is due a longer life has its cookie renewed on this reply. */
+/**
+ * The session behind the request, or null. A session that is due a longer life has its cookie renewed on this reply.
+ * A due check with Tidal is started here without waiting for it (`who.checked` resolves when it is over); the request
+ * goes on with what is known, and a refusal from Tidal takes effect from the next request.
+ */
 function sessionFor(req, res) {
   const who = sessionOf(req, accounts)
   if (!who) return null
   if (who.slide) res.setHeader('Set-Cookie', sessionCookie(req, sessionToken(req)))
   accounts.touch(who.accountId)
-  return who
+  return { ...who, checked: accounts.checkStatus(who.accountId) }
+}
+
+/** Waits for a check, but never longer than `ms`: a Tidal that is slow must not hold the page. */
+async function within(promise, ms) {
+  let timer
+  try {
+    await Promise.race([promise, new Promise((resolve) => (timer = setTimeout(resolve, ms)))])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /* ---------- HTTP ---------- */
@@ -370,7 +385,11 @@ async function api(req, res, route) {
   }
   if (route === '/me' && req.method === 'GET') {
     const who = sessionFor(req, res)
-    return send(res, 200, { account: who ? accounts.publicAccount(who.accountId) : null, tidalUrl: config.tidalPublicUrl })
+    // This is the page asking who it is, so a check that is due is waited for (up to 5 seconds): a person who was
+    // revoked or approved sees it now rather than a minute later.
+    if (who) await within(who.checked, 5000)
+    const live = who && !accounts.get(who.accountId)?.ended
+    return send(res, 200, { account: live ? accounts.publicAccount(who.accountId) : null, tidalUrl: config.tidalPublicUrl })
   }
   if (route === '/logout' && req.method === 'POST') {
     // This device only; signed in or not, it ends with no cookie.
@@ -393,7 +412,7 @@ async function api(req, res, route) {
   if (entry.status !== 'approved') return send(res, 401, { error: 'Sign in first.' })
   // Summaries are made with the admin's GetFlashed key, so they are his alone.
   const admin = accounts.isAdmin(who.accountId)
-  if (route === '/summary' && !admin) return send(res, 403, { error: 'Summaries are not available on this account.' })
+  if (route === '/summary' && !admin) return send(res, 403, { error: 'Summaries are only on the admin account.' })
 
   if (route === '/storage') {
     if (!admin) {
@@ -507,6 +526,9 @@ for (const name of ['NOTES_PASSWORD', 'TIDAL_SYNC_KEY']) {
   }
 }
 
+// Tidal's list of deleted accounts, once an hour (the first look a minute after the start).
+const stopSweep = config.tidalUrl && config.appKey ? startDeletedSweep({ client, accounts, dataDir: DATA, adminId: config.adminId }) : () => {}
+
 server.listen(PORT, HOST, () => {
   console.log(`Notes is running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`)
   console.log(`The admin's notes are in ${path.join(DATA, 'accounts', config.adminId)} (${adminRecords} records)`)
@@ -518,6 +540,7 @@ server.listen(PORT, HOST, () => {
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     server.close()
+    stopSweep()
     // Let a request that is being written finish, then stop.
     Promise.allSettled([accounts.closeAll(), accounts.flush()]).finally(() => process.exit(0))
   })
