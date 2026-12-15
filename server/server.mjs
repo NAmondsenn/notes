@@ -25,6 +25,8 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { SECURITY_HEADERS, send, readJson, readBytes, addressOf } from './http.mjs'
+import { openStore, writeAtomic, sha } from './store.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const DIST = path.resolve(process.env.NOTES_DIST ?? path.join(HERE, '..', 'dist'))
@@ -43,13 +45,10 @@ if (PASSWORD.length < 8) {
   process.exit(1)
 }
 
-const KINDS = new Set(['notebook', 'note'])
 const MAX_BODY = 32 * 1024 * 1024
 // One picture (a photo, a page of a PDF). Cloudflare's free plan stops uploads at 100 MB.
 const MAX_ASSET = 64 * 1024 * 1024
 const ASSET_ID = /^[a-f0-9]{40}$/
-const MAX_REPLY_CHARS = 8_000_000
-const MAX_REPLY_ROWS = 500
 // A summary request carries the note's text and up to 20 page pictures as base64.
 const MAX_SUMMARY = 10 * 1024 * 1024
 // A summary is a few pages of text; anything bigger from GetFlashed is not one.
@@ -61,12 +60,6 @@ const LOGIN_SOFT_LIMIT = 5
 const LOCK_CAP = 60 * 60 * 1000
 // A backstop against a flood from many addresses at once. Generous, so normal use never hits it.
 const LOGIN_TRIES_OVERALL = 200
-
-const SECURITY_HEADERS = {
-  'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'no-referrer',
-  'X-Frame-Options': 'DENY',
-}
 
 // The app only ever loads its own scripts. Notes may contain pasted pictures
 // from other sites, so images are allowed from anywhere.
@@ -102,95 +95,21 @@ const CONTENT_TYPES = {
 
 /* ---------- Storage ---------- */
 
-const RECORDS = path.join(DATA, 'records')
-// Pictures, one file each, named by the fingerprint of their contents.
-const ASSETS = path.join(DATA, 'assets')
-// Summaries, one file per note. They sit outside the note records on purpose: a summary kept in a
-// note would sync as an edit and could make a conflicted copy.
-const SUMMARIES = path.join(DATA, 'summaries')
-const LOG = path.join(DATA, 'index.jsonl')
-const META = path.join(DATA, 'meta.json')
-
-/** key -> { kind, id, seq, updatedAt, deleted, writer }. The notes themselves stay on disk. */
-const index = new Map()
-/** Goes up by one with every accepted change; devices ask for "everything after N". */
-let counter = 0
-let meta = { id: '', password: null, tokens: [] }
+// The notes live in a store (see store.mjs). The password and the signed-in devices are kept in its meta.json.
+const store = await openStore(DATA, { onNotebookChange: () => scheduleTidal(1000) })
+const meta = store.meta
 let tokens = new Set()
-let log = null
 
-const sha = (text) => crypto.createHash('sha256').update(text).digest('hex')
 const keyOf = (kind, id) => `${kind}:${id}`
-// Ids come from devices, so they are hashed rather than used as file names.
-const recordFile = (kind, id) => path.join(RECORDS, kind, `${sha(id).slice(0, 40)}.json`)
-const summaryFile = (noteId) => path.join(SUMMARIES, `${sha(noteId).slice(0, 40)}.json`)
 
-/** Write a file so that a crash leaves either the old or the new version, never half of one. */
-async function writeAtomic(file, text) {
-  const tmp = `${file}.${crypto.randomBytes(6).toString('hex')}.tmp`
-  try {
-    const handle = await fsp.open(tmp, 'w', 0o600)
-    try {
-      await handle.writeFile(text)
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    await fsp.rename(tmp, file)
-  } catch (err) {
-    await fsp.rm(tmp, { force: true })
-    throw err
-  }
+async function saveMeta() {
+  tokens = new Set(meta.tokens.map((t) => t.hash))
+  await store.saveMeta()
 }
 
-function isEntry(e) {
-  return (
-    e && KINDS.has(e.kind) && typeof e.id === 'string' && Number.isInteger(e.seq) && e.seq > 0 && typeof e.deleted === 'boolean'
-  )
-}
-
-const entryOf = (e) => ({
-  kind: e.kind,
-  id: e.id,
-  seq: e.seq,
-  updatedAt: Number(e.updatedAt) || 0,
-  deleted: e.deleted,
-  writer: String(e.writer ?? ''),
-})
-
-function remember(entry) {
-  const key = keyOf(entry.kind, entry.id)
-  const known = index.get(key)
-  if (!known || entry.seq > known.seq) index.set(key, entry)
-  if (entry.seq > counter) counter = entry.seq
-}
-
-async function rebuildIndexFromRecords() {
-  for (const kind of KINDS) {
-    for (const name of await fsp.readdir(path.join(RECORDS, kind))) {
-      if (!name.endsWith('.json')) continue
-      try {
-        const record = JSON.parse(await fsp.readFile(path.join(RECORDS, kind, name), 'utf8'))
-        if (isEntry(record)) remember(entryOf(record))
-      } catch {
-        console.warn(`Skipping unreadable record ${kind}/${name}`)
-      }
-    }
-  }
-}
-
-async function openStorage() {
-  for (const kind of KINDS) await fsp.mkdir(path.join(RECORDS, kind), { recursive: true, mode: 0o700 })
-  await fsp.mkdir(ASSETS, { recursive: true, mode: 0o700 })
-  await fsp.mkdir(SUMMARIES, { recursive: true, mode: 0o700 })
-
-  try {
-    meta = { ...meta, ...JSON.parse(await fsp.readFile(META, 'utf8')) }
-  } catch (err) {
-    if (err.code !== 'ENOENT') throw err
-  }
-  if (!meta.id) meta.id = crypto.randomUUID()
-
+async function openPassword() {
+  meta.password ??= null
+  meta.tokens ??= []
   // Changing the password signs every device out.
   const salt = meta.password?.salt ?? crypto.randomBytes(16).toString('hex')
   const hash = crypto.scryptSync(PASSWORD, salt, 32).toString('hex')
@@ -200,141 +119,6 @@ async function openStorage() {
     meta.tokens = []
   }
   await saveMeta()
-
-  let lines = null
-  try {
-    lines = (await fsp.readFile(LOG, 'utf8')).split('\n')
-  } catch (err) {
-    if (err.code !== 'ENOENT') throw err
-  }
-  if (lines) {
-    for (const line of lines) {
-      if (!line) continue
-      try {
-        const entry = JSON.parse(line)
-        if (isEntry(entry)) remember(entryOf(entry))
-      } catch {
-        // A line cut short by a crash; the device that sent it will send it again.
-      }
-    }
-  } else {
-    await rebuildIndexFromRecords()
-  }
-
-  // Rewrite the log with one line per record, then keep adding to it.
-  const entries = [...index.values()].sort((a, b) => a.seq - b.seq)
-  await writeAtomic(LOG, entries.map((e) => JSON.stringify(e) + '\n').join(''))
-  log = await fsp.open(LOG, 'a', 0o600)
-}
-
-async function saveMeta() {
-  tokens = new Set(meta.tokens.map((t) => t.hash))
-  await writeAtomic(META, JSON.stringify(meta, null, 2))
-}
-
-async function writeRecord(entry, data) {
-  await writeAtomic(recordFile(entry.kind, entry.id), JSON.stringify({ ...entry, data }))
-  await log.appendFile(JSON.stringify(entry) + '\n')
-  remember(entry)
-  // A deleted note's summary goes with it (the Trash keeps it). Best effort: never fails the write.
-  if (entry.kind === 'note' && entry.deleted) await fsp.rm(summaryFile(entry.id), { force: true }).catch(() => {})
-}
-
-/** Requests that change notes run one at a time. */
-let queue = Promise.resolve()
-function inTurn(fn) {
-  const result = queue.then(fn)
-  queue = result.catch(() => {})
-  return result
-}
-
-/* ---------- Sync ---------- */
-
-function parseChange(c) {
-  if (!c || typeof c !== 'object' || !KINDS.has(c.kind)) return null
-  if (typeof c.id !== 'string' || !c.id || c.id.length > 200) return null
-  const updatedAt = Number(c.updatedAt)
-  if (!Number.isFinite(updatedAt)) return null
-  const deleted = c.deleted === true || c.data == null
-  if (!deleted && typeof c.data !== 'object') return null
-  const base = Number.isInteger(c.base) && c.base > 0 ? c.base : 0
-  return { kind: c.kind, id: c.id, updatedAt, deleted, base, data: deleted ? null : c.data }
-}
-
-/**
- * Take a device's changes and reply with everyone else's.
- *
- * A change is accepted when it was made on top of the version stored here
- * (`base` matches), when the record is new, or when the stored version came
- * from the same device. Otherwise two devices edited the record separately:
- * the stored version stands and is sent back, and the device keeps its own
- * version as a separate note.
- */
-async function sync(body) {
-  const since = Number.isInteger(body.since) && body.since > 0 ? body.since : 0
-  const device = typeof body.device === 'string' ? body.device.slice(0, 100) : ''
-  const wrongServer = typeof body.server === 'string' && body.server !== meta.id
-  if (wrongServer || since > counter) return { status: 409, text: JSON.stringify({ reset: true, id: meta.id }) }
-
-  const accepted = []
-  const settled = new Set()
-  const disputed = new Set()
-  let wrote = false
-
-  for (const raw of Array.isArray(body.changes) ? body.changes : []) {
-    const change = parseChange(raw)
-    if (!change) continue
-    const key = keyOf(change.kind, change.id)
-    const stored = index.get(key)
-    if (!stored || stored.seq === change.base || (device && stored.writer === device)) {
-      const entry = {
-        kind: change.kind,
-        id: change.id,
-        seq: counter + 1,
-        updatedAt: change.updatedAt,
-        deleted: change.deleted,
-        writer: device,
-      }
-      await writeRecord(entry, change.data)
-      wrote = true
-      if (entry.kind === 'notebook') scheduleTidal(1000)
-      accepted.push({ kind: entry.kind, id: entry.id, seq: entry.seq })
-      settled.add(key)
-    } else if (stored.deleted && change.deleted) {
-      accepted.push({ kind: stored.kind, id: stored.id, seq: stored.seq })
-      settled.add(key)
-    } else {
-      disputed.add(key)
-    }
-  }
-  if (wrote) await log.sync()
-
-  const outgoing = [...index.entries()]
-    .filter(([key, entry]) => disputed.has(key) || (entry.seq > since && !settled.has(key)))
-    .map(([, entry]) => entry)
-    .sort((a, b) => a.seq - b.seq)
-
-  const pieces = []
-  let chars = 0
-  let reached = since
-  let more = false
-  for (const entry of outgoing) {
-    if (pieces.length >= MAX_REPLY_ROWS || (pieces.length && chars >= MAX_REPLY_CHARS)) {
-      more = true
-      break
-    }
-    try {
-      const text = await fsp.readFile(recordFile(entry.kind, entry.id), 'utf8')
-      pieces.push(text)
-      chars += text.length
-    } catch {
-      console.warn(`Record ${keyOf(entry.kind, entry.id)} is listed but its file is missing.`)
-    }
-    if (entry.seq > reached) reached = entry.seq
-  }
-
-  const head = JSON.stringify({ id: meta.id, seq: more ? reached : counter, more, accepted })
-  return { status: 200, text: `${head.slice(0, -1)},"changes":[${pieces.join(',')}]}` }
 }
 
 /* ---------- Tidal ---------- */
@@ -354,24 +138,16 @@ let tidalTimer = null
 let tidalRunning = false
 let tidalLastError = ''
 
-async function readData(kind, id) {
-  try {
-    return JSON.parse(await fsp.readFile(recordFile(kind, id), 'utf8')).data ?? null
-  } catch {
-    return null
-  }
-}
-
-async function tidalSnapshot() {
+async function tidalSnapshot(store) {
   const items = []
   const deleted = []
-  for (const entry of index.values()) {
+  for (const entry of store.index.values()) {
     if (entry.kind !== 'notebook') continue
     if (entry.deleted) {
       deleted.push(entry.id)
       continue
     }
-    const nb = await readData('notebook', entry.id)
+    const nb = await store.readData('notebook', entry.id)
     if (!nb || typeof nb.name !== 'string') continue
     const topLevel = !nb.parentId
     if (topLevel && nb.name.trim().toLowerCase() === 'templates') continue
@@ -388,11 +164,11 @@ async function tidalSnapshot() {
 }
 
 /** A notebook and every subfolder below it, by the parentId in the records. A repeat ends the walk. */
-async function tidalSubtree(rootId) {
+async function tidalSubtree(store, rootId) {
   const kids = new Map()
-  for (const e of index.values()) {
+  for (const e of store.index.values()) {
     if (e.kind !== 'notebook' || e.deleted) continue
-    const parent = (await readData('notebook', e.id))?.parentId
+    const parent = (await store.readData('notebook', e.id))?.parentId
     if (typeof parent !== 'string' || !parent) continue
     if (!kids.has(parent)) kids.set(parent, [])
     kids.get(parent).push(e.id)
@@ -409,12 +185,12 @@ async function tidalSubtree(rootId) {
   return found
 }
 
-async function tidalApply(actions, snapshot) {
+async function tidalApply(store, actions, snapshot) {
   const seqAtSnapshot = new Map(snapshot.items.map((i) => [i.id, i.seq]))
   const now = Date.now()
   let wrote = false
   const put = async (kind, id, data, updatedAt, deleted = false) => {
-    await writeRecord({ kind, id, seq: counter + 1, updatedAt, deleted, writer: TIDAL_WRITER }, data)
+    await store.writeRecord({ kind, id, seq: store.counter + 1, updatedAt, deleted, writer: TIDAL_WRITER }, data)
     wrote = true
   }
   const valid = (a) => a && typeof a.id === 'string' && a.id.length <= 200
@@ -423,36 +199,36 @@ async function tidalApply(actions, snapshot) {
   for (const a of actions.create ?? []) {
     if (!valid(a) || !named(a)) continue
     // Never overwrite a notebook that is already there (for example one renamed to "Templates").
-    if (index.get(keyOf('notebook', a.id))?.deleted === false) continue
+    if (store.index.get(keyOf('notebook', a.id))?.deleted === false) continue
     await put('notebook', a.id, { id: a.id, name: a.name, color: a.color, createdAt: now, updatedAt: a.updatedAt }, a.updatedAt)
   }
   for (const a of actions.update ?? []) {
     if (!valid(a) || !named(a)) continue
-    const entry = index.get(keyOf('notebook', a.id))
+    const entry = store.index.get(keyOf('notebook', a.id))
     // Edited on a device since the snapshot: leave it, and Tidal sorts it out next round.
     if (!entry || entry.deleted || entry.seq !== seqAtSnapshot.get(a.id)) continue
-    const nb = await readData('notebook', a.id)
+    const nb = await store.readData('notebook', a.id)
     if (!nb) continue
     await put('notebook', a.id, { ...nb, name: a.name, color: a.color, updatedAt: a.updatedAt }, a.updatedAt)
   }
   for (const a of actions.remove ?? []) {
     if (!valid(a)) continue
-    const entry = index.get(keyOf('notebook', a.id))
+    const entry = store.index.get(keyOf('notebook', a.id))
     if (!entry || entry.deleted) continue
-    const gone = await tidalSubtree(a.id)
+    const gone = await tidalSubtree(store, a.id)
     for (const id of gone) await put('notebook', id, null, now, true)
-    for (const e of [...index.values()]) {
+    for (const e of [...store.index.values()]) {
       if (e.kind !== 'note' || e.deleted) continue
-      const note = await readData('note', e.id)
+      const note = await store.readData('note', e.id)
       if (!note?.meta || !gone.has(note.meta.notebookId) || note.meta.trashedAt != null) continue
       await put('note', e.id, { ...note, meta: { ...note.meta, trashedAt: now, updatedAt: now } }, now)
     }
   }
-  if (wrote) await log.sync()
+  if (wrote) await store.syncLog()
 }
 
 async function tidalRound() {
-  const snapshot = await inTurn(tidalSnapshot)
+  const snapshot = await store.inTurn(() => tidalSnapshot(store))
   const res = await fetch(`${TIDAL_URL}/internal/reconcile/notes`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${TIDAL_SYNC_KEY}`, 'Content-Type': 'application/json' },
@@ -462,7 +238,7 @@ async function tidalRound() {
   if (!res.ok) throw new Error(`Tidal answered ${res.status}`)
   const { actions } = await res.json()
   const count = (actions?.create?.length ?? 0) + (actions?.update?.length ?? 0) + (actions?.remove?.length ?? 0)
-  if (count) await inTurn(() => tidalApply(actions, snapshot))
+  if (count) await store.inTurn(() => tidalApply(store, actions, snapshot))
   return count
 }
 
@@ -563,11 +339,11 @@ function summaryQuery(params) {
 }
 
 /** Sends a note's stored summary, or 404 when there is none. */
-async function readSummary(req, res) {
+async function readSummary(store, req, res) {
   const noteId = noteParam(new URL(req.url ?? '/', 'http://notes').searchParams)
   if (!noteId) return send(res, 400, { error: 'Bad request.' })
   try {
-    return send(res, 200, await fsp.readFile(summaryFile(noteId), 'utf8'))
+    return send(res, 200, await fsp.readFile(store.summaryFile(noteId), 'utf8'))
   } catch (err) {
     if (err.code === 'ENOENT') return send(res, 404, { error: 'No summary for this note.' })
     throw err
@@ -575,12 +351,12 @@ async function readSummary(req, res) {
 }
 
 /**
- * Asks GetFlashed to summarise a note and keeps the result in its own file (see SUMMARIES). The body
+ * Asks GetFlashed to summarise a note and keeps the result in its own file (see store.summaryFile). The body
  * is not parsed here (GetFlashed checks it): the same bytes are read once and sent on, so a 10 MB
  * request costs about one extra copy. Only the reply is parsed. Nothing from the request or the
  * reply is ever logged. A failed request writes nothing, so an older summary survives.
  */
-async function summary(req, res) {
+async function summary(store, req, res) {
   if (!FLASHCARDS_URL || !TIDAL_SYNC_KEY) return send(res, 404, { error: "Summaries aren't set up on this server." })
   // Checked before the body is read, so a bad request never has its body buffered.
   const about = summaryQuery(new URL(req.url ?? '/', 'http://notes').searchParams)
@@ -637,10 +413,10 @@ async function summary(req, res) {
     if (!text) return send(res, 502, { error: 'The summary came back empty. Try again.' })
     const stored = { noteId: about.noteId, text, textHash: about.textHash, at: Date.now(), read: about.read, total: about.total }
     // A note deleted while its summary was being made must not leave a file behind.
-    const deleted = () => index.get(keyOf('note', about.noteId))?.deleted === true
+    const deleted = () => store.index.get(keyOf('note', about.noteId))?.deleted === true
     if (!deleted()) {
-      await writeAtomic(summaryFile(about.noteId), JSON.stringify(stored))
-      if (deleted()) await fsp.rm(summaryFile(about.noteId), { force: true }).catch(() => {})
+      await writeAtomic(store.summaryFile(about.noteId), JSON.stringify(stored))
+      if (deleted()) await fsp.rm(store.summaryFile(about.noteId), { force: true }).catch(() => {})
     }
     return send(res, 200, stored)
   } finally {
@@ -669,40 +445,15 @@ function scheduleTidal(delay) {
 
 /* ---------- Pictures ---------- */
 
-function readBytes(req, limit) {
-  return new Promise((resolve, reject) => {
-    // When the sender says how long the body is, copy it into one buffer as it arrives. Keeping
-    // every small chunk and joining them at the end costs twice the size at the peak, and the
-    // scattered chunks leave memory that is slow to come back. (Node stops a body at its stated
-    // length, so the buffer never overflows.)
-    const declared = Number(req.headers['content-length'])
-    const whole = Number.isInteger(declared) && declared > 0 && declared <= limit ? Buffer.allocUnsafe(declared) : null
-    const chunks = []
-    let size = 0
-    req.on('data', (chunk) => {
-      if (size + chunk.length > limit) {
-        reject(Object.assign(new Error('Request too large'), { status: 413 }))
-        req.destroy()
-        return
-      }
-      if (whole) chunk.copy(whole, size)
-      else chunks.push(chunk)
-      size += chunk.length
-    })
-    req.on('end', () => resolve(whole ? whole.subarray(0, size) : Buffer.concat(chunks)))
-    req.on('error', reject)
-  })
-}
-
 /**
  * Pictures are kept apart from the notes that show them, so that a note with
  * many pictures in it stays small to sync. A picture's name is the start of
  * the SHA-256 of its contents: it can never change, and the same picture sent
  * twice is stored once.
  */
-async function asset(req, res, id) {
+async function asset(store, req, res, id) {
   if (!ASSET_ID.test(id)) return send(res, 400, { error: 'Bad request.' })
-  const file = path.join(ASSETS, id)
+  const file = store.assetFile(id)
 
   if (req.method === 'GET' || req.method === 'HEAD') {
     const stat = await fsp.stat(file).catch(() => null)
@@ -729,8 +480,10 @@ async function asset(req, res, id) {
     }
     const given = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
     const type = /^image\/[a-z0-9.+-]+$/.test(given) ? given : 'application/octet-stream'
+    const known = await fsp.stat(file).catch(() => null)
     await writeAtomic(file, body)
     await writeAtomic(`${file}.type`, type)
+    if (!known) store.addPictureBytes(body.length)
     return send(res, 201, { ok: true })
   }
 
@@ -772,17 +525,6 @@ setInterval(() => {
   for (const key of failures.keys()) recentFailures(key)
 }, LOGIN_WINDOW).unref()
 
-const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
-
-function addressOf(req) {
-  const peer = req.socket.remoteAddress ?? 'unknown'
-  // Behind a Cloudflare Tunnel the visitor's address arrives in this header. The tunnel runs on this
-  // machine, so only a connection from here is believed: anyone else could send any value and so
-  // never reach the timeout. (A tunnel pointed at this machine's own address connects from that address.)
-  const fromHere = LOOPBACK.has(peer) || peer === req.socket.localAddress
-  return String((fromHere && req.headers['cf-connecting-ip']) || peer)
-}
-
 function samePassword(given) {
   const a = crypto.createHash('sha256').update(String(given)).digest()
   const b = crypto.createHash('sha256').update(PASSWORD).digest()
@@ -821,7 +563,7 @@ async function login(req, res) {
   // A correct sign-in clears this address's record, so earlier mistakes don't count against it.
   failures.delete(address)
   const token = crypto.randomBytes(32).toString('base64url')
-  await inTurn(async () => {
+  await store.inTurn(async () => {
     meta.tokens.push({
       hash: sha(token),
       device: typeof body.device === 'string' ? body.device.slice(0, 100) : '',
@@ -841,44 +583,10 @@ function signedIn(req) {
 
 /* ---------- HTTP ---------- */
 
-function send(res, status, body, headers = {}) {
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    ...SECURITY_HEADERS,
-    ...headers,
-  })
-  res.end(typeof body === 'string' ? body : JSON.stringify(body))
-}
-
-function readJson(req, limit) {
-  return new Promise((resolve, reject) => {
-    const chunks = []
-    let size = 0
-    req.on('data', (chunk) => {
-      size += chunk.length
-      if (size > limit) {
-        reject(Object.assign(new Error('Request too large'), { status: 413 }))
-        req.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    req.on('end', () => {
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-      } catch {
-        reject(Object.assign(new Error('Not valid JSON'), { status: 400 }))
-      }
-    })
-    req.on('error', reject)
-  })
-}
-
 async function api(req, res, route) {
   if (route === '/status' && req.method === 'GET') {
     // "folio" (the app's first name) is how the app recognises its server.
-    return send(res, 200, { folio: 2, id: meta.id })
+    return send(res, 200, { folio: 2, id: store.id })
   }
   if (route === '/return' && req.method === 'GET') {
     // Used after signing in to something in front of this server: straight back to the app.
@@ -904,16 +612,16 @@ async function api(req, res, route) {
     if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
     const body = await readJson(req, MAX_BODY)
     if (!body || typeof body !== 'object') return send(res, 400, { error: 'Bad request.' })
-    const reply = await inTurn(() => sync(body))
+    const reply = await store.inTurn(() => store.sync(body))
     return send(res, reply.status, reply.text)
   }
   if (route.startsWith('/asset/')) {
     if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
-    return asset(req, res, route.slice('/asset/'.length))
+    return asset(store, req, res, route.slice('/asset/'.length))
   }
   if (route === '/summary' && (req.method === 'POST' || req.method === 'GET')) {
     if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
-    return req.method === 'GET' ? readSummary(req, res) : summary(req, res)
+    return req.method === 'GET' ? readSummary(store, req, res) : summary(store, req, res)
   }
   if (route === '/tidal' && (req.method === 'GET' || req.method === 'POST')) {
     if (!signedIn(req)) return send(res, 401, { error: 'Sign in first.' })
@@ -991,11 +699,11 @@ const server = http.createServer((req, res) => {
   })
 })
 
-await openStorage()
+await openPassword()
 
 server.listen(PORT, HOST, () => {
   console.log(`Notes is running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`)
-  console.log(`Notes are stored in ${DATA} (${index.size} records)`)
+  console.log(`Notes are stored in ${DATA} (${store.index.size} records)`)
   if (!fs.existsSync(path.join(DIST, 'index.html'))) {
     console.warn(`No built app found in ${DIST}. Run "npm run build" first.`)
   }
@@ -1009,6 +717,6 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     server.close()
     // Let a request that is being written finish, then stop.
-    inTurn(() => log?.close()).finally(() => process.exit(0))
+    store.inTurn(() => store.close()).finally(() => process.exit(0))
   })
 }
