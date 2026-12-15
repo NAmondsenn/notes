@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -426,6 +427,8 @@ test('Tidal unreachable: nothing is deleted', async (t) => {
 })
 
 test('a folder that cannot be removed stays listed for the next hour', async (t) => {
+  // A read-only parent is not enforced for root, so the failure cannot be made.
+  if (process.getuid?.() === 0) return t.skip('running as root, which ignores folder modes')
   const { tidal, client, dataDir, accounts, signIn } = await unit(t)
   const a = tidal.addAccount()
   const b = tidal.addAccount()
@@ -434,8 +437,7 @@ test('a folder that cannot be removed stays listed for the next hour', async (t)
     await accountWithNotes(accounts, user.id)
   }
   tidal.deleted.push({ id: a.id, deletedAt: T0 - 8 * DAY }, { id: b.id, deletedAt: T0 - 8 * DAY })
-  // A folder that is not removable: its parent is read-only (skipped when running as root, which ignores modes).
-  if (process.getuid?.() === 0) return
+  // A folder that is not removable: its parent is read-only.
   fs.chmodSync(path.join(dataDir, 'accounts'), 0o500)
   try {
     assert.deepEqual(await sweepDeletedAccounts({ client, accounts, dataDir, adminId: ADMIN_ID, now: T0 }), [])
@@ -445,6 +447,53 @@ test('a folder that cannot be removed stays listed for the next hour', async (t)
   assert.ok(accounts.get(a.id), 'still known, so the next hour tries again')
   assert.equal(accounts.get(a.id).ended.reason, 'deleted')
   assert.deepEqual((await sweepDeletedAccounts({ client, accounts, dataDir, adminId: ADMIN_ID, now: T0 + 3_600_000 })).sort(), [a.id, b.id].sort())
+})
+
+test('an account already removed is listed for 90 days and is neither returned nor logged again', async (t) => {
+  const { tidal, client, dataDir, accounts, signIn } = await unit(t)
+  const user = tidal.addAccount()
+  await signIn(user.id)
+  await accountWithNotes(accounts, user.id)
+  tidal.deleted.push({ id: user.id, deletedAt: T0 - 8 * DAY })
+  const lines = []
+  const log = console.log
+  console.log = (...args) => lines.push(args.join(' '))
+  try {
+    assert.deepEqual(await sweepDeletedAccounts({ client, accounts, dataDir, adminId: ADMIN_ID, now: T0 }), [user.id])
+    assert.equal(lines.filter((line) => line.startsWith('Removed the notes')).length, 1)
+    lines.length = 0
+    for (let hour = 1; hour <= 5; hour++) {
+      assert.deepEqual(await sweepDeletedAccounts({ client, accounts, dataDir, adminId: ADMIN_ID, now: T0 + hour * 3_600_000 }), [])
+    }
+    assert.deepEqual(lines, [], 'nothing logged for an account that is already gone')
+  } finally {
+    console.log = log
+  }
+  // A folder left behind with no entry (a sweep cut short) is still removed, once.
+  fs.mkdirSync(folderOf(dataDir, user.id), { recursive: true })
+  assert.deepEqual(await sweepDeletedAccounts({ client, accounts, dataDir, adminId: ADMIN_ID, now: T0 }), [user.id])
+  assert.ok(!fs.existsSync(folderOf(dataDir, user.id)))
+})
+
+test("a deleted account's folder is not opened again", async (t) => {
+  const { tidal, accounts, dataDir, signIn } = await unit(t)
+  const user = tidal.addAccount()
+  await signIn(user.id)
+  await accountWithNotes(accounts, user.id)
+  await accounts.endAccount(user.id, 'deleted')
+  await assert.rejects(accounts.storeFor(user.id), (err) => err.status === 401)
+  // Also for a request that asks while the old store is being closed.
+  const closing = accounts.closeStore(user.id)
+  await assert.rejects(accounts.storeFor(user.id), (err) => err.status === 401)
+  await closing
+  await fsp.rm(folderOf(dataDir, user.id), { recursive: true })
+  await assert.rejects(accounts.storeFor(user.id), (err) => err.status === 401)
+  assert.ok(!fs.existsSync(folderOf(dataDir, user.id)), 'no folder came back')
+  // Other endings keep the folder usable (a revoked account signs in again and its notes are there).
+  const other = tidal.addAccount()
+  await signIn(other.id)
+  await accounts.endAccount(other.id, 'revoked')
+  assert.ok(await accounts.storeFor(other.id))
 })
 
 test('the sweep starts after 60 seconds, repeats every hour, stops when told, and never keeps the process alive', async (t) => {

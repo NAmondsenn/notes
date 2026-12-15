@@ -269,6 +269,11 @@ export async function openAccounts(dataDir, { adminId, client, now = Date.now, o
       if (typeof id !== 'string' || !ACCOUNT_ID.test(id)) return Promise.reject(new TypeError('The account id is not a lowercase UUID.'))
       const dir = path.join(ACCOUNTS_DIR, id)
       if (path.dirname(dir) !== ACCOUNTS_DIR) return Promise.reject(new TypeError('The account folder is outside accounts/.'))
+      // A deleted account's folder is not opened or made again: a request that got past the session check just
+      // before the account ended must not bring the folder back while (or after) it is removed.
+      if (accounts.get(id)?.ended?.reason === 'deleted') {
+        return Promise.reject(Object.assign(new Error('Sign in first.'), { status: 401 }))
+      }
       // The folder is shut first by whoever is closing it; only then is it opened again.
       const closingNow = closing.get(id)
       if (closingNow) return closingNow.then(() => self.storeFor(id), () => self.storeFor(id))

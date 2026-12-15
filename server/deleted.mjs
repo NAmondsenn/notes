@@ -61,6 +61,9 @@ export async function sweepDeletedAccounts({ client, accounts, dataDir, adminId,
       if (now - deletedAt < DELETE_AFTER_MS) continue
       const folder = path.join(root, id)
       if (path.dirname(folder) !== root) continue
+      // Tidal lists an account for 90 days, so most sweeps meet one that is already gone: nothing to do, nothing to say.
+      const existed = accounts.get(id) !== undefined || (await fsp.stat(folder).catch(() => null)) !== null
+      if (!existed) continue
       await accounts.closeStore(id)
       await fsp.rm(folder, { recursive: true, force: true })
       await accounts.forget(id)
