@@ -439,18 +439,6 @@ test('signed out, every data route says to sign in, and the password route is go
   assert.deepEqual(me.json, { account: null, tidalUrl: 'http://tidal.test' })
 })
 
-test("an account that is not the admin gets none of the admin's notes", async (t) => {
-  const notes = await withNotes(t)
-  const other = tidal.addAccount()
-  const cookie = await signInAs(notes, tidal, other.id)
-  // Each account's own data comes with the next task; until then the one store is the admin's alone.
-  for (const [method, route, payload] of [['POST', '/sync', { since: 0, changes: [] }], ['GET', '/storage'], ['GET', `/asset/${'a'.repeat(40)}`]]) {
-    const res = await api(notes, cookie, method, route, payload)
-    assert.equal(res.status, 403, `${method} ${route}`)
-    assert.ok(!JSON.stringify(res.json).includes('folio'))
-  }
-})
-
 test('the admin reaches the notes, and Authorization headers mean nothing', async (t) => {
   const notes = await withNotes(t)
   tidal.addAccount({ id: ADMIN_ID, username: 'nathaniel' })

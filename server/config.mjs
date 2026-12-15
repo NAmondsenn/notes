@@ -50,3 +50,11 @@ export function readConfig(env) {
     pictureLimitBytes: positiveInteger(env, 'NOTES_PICTURE_LIMIT_BYTES', 1024 ** 3),
   }
 }
+
+/** A size for a message to a person: 1073741824 is "1 GB", 25 MiB "25 MB", and anything under 1 KiB is in bytes. */
+export function describeSize(bytes) {
+  for (const [unit, size] of [['GB', 1024 ** 3], ['MB', 1024 ** 2], ['KB', 1024]]) {
+    if (bytes >= size) return `${Number((bytes / size).toFixed(1))} ${unit}`
+  }
+  return `${bytes} bytes`
+}

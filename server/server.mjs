@@ -6,6 +6,8 @@
  * person's devices stay in step. It has no dependencies beyond Node itself
  * (version 18 or newer) and stores everything as plain files under NOTES_DATA.
  *
+ * Each account's notes are in NOTES_DATA/accounts/<Tidal account id>/, opened when that account first uses them.
+ *
  * Settings (environment variables):
  *   TIDAL_ADMIN_ACCOUNT_ID  required; the admin's Tidal account id (a lowercase UUID). On the first start the old single store in NOTES_DATA is copied into accounts/<this id>/
  *   TIDAL_URL       Tidal's address for server-to-server calls, e.g. http://127.0.0.1:8790
@@ -28,8 +30,8 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { SECURITY_HEADERS, send, readJson, readBytes, sameOrigin, rateLimit, setCookie } from './http.mjs'
-import { openStore, writeAtomic } from './store.mjs'
-import { readConfig } from './config.mjs'
+import { writeAtomic } from './store.mjs'
+import { readConfig, describeSize } from './config.mjs'
 import { copyOldStore, MigrationError } from './migrate.mjs'
 import { tidalClient } from './tidal-client.mjs'
 import { openAccounts } from './accounts.mjs'
@@ -116,10 +118,6 @@ try {
   }
   process.exit(EX_CONFIG)
 }
-// Until each account has its own folder (the next task) the one store is the admin's.
-const STORE_DIR = path.join(DATA, 'accounts', config.adminId)
-const store = await openStore(STORE_DIR)
-
 const keyOf = (kind, id) => `${kind}:${id}`
 
 let summaryBusy = false
@@ -272,7 +270,7 @@ async function summary(store, req, res) {
  * the SHA-256 of its contents: it can never change, and the same picture sent
  * twice is stored once.
  */
-async function asset(store, req, res, id) {
+async function asset(store, req, res, id, { limit = null } = {}) {
   if (!ASSET_ID.test(id)) return send(res, 400, { error: 'Bad request.' })
   const file = store.assetFile(id)
 
@@ -301,11 +299,21 @@ async function asset(store, req, res, id) {
     }
     const given = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
     const type = /^image\/[a-z0-9.+-]+$/.test(given) ? given : 'application/octet-stream'
-    const known = await fsp.stat(file).catch(() => null)
-    await writeAtomic(file, body)
-    await writeAtomic(`${file}.type`, type)
-    if (!known) store.addPictureBytes(body.length)
-    return send(res, 201, { ok: true })
+    // Whether it is new, whether it fits and the count all happen in one turn, so two uploads at once cannot
+    // both pass the limit or both be counted.
+    return store.inTurn(async () => {
+      const known = await fsp.stat(file).catch(() => null)
+      // A picture the account already has is never refused; `limit` is null for the admin.
+      if (!known && limit !== null && store.pictureBytes() + body.length > limit) {
+        return send(res, 507, {
+          error: `Pictures on this account have reached the ${describeSize(limit)} limit. Text still saves; new pictures stay on this device until some are removed.`,
+        })
+      }
+      await writeAtomic(file, body)
+      await writeAtomic(`${file}.type`, type)
+      if (!known) store.addPictureBytes(body.length)
+      return send(res, 201, { ok: true })
+    })
   }
 
   send(res, 405, { error: 'Method not allowed.' }, { Allow: 'GET, HEAD, PUT' })
@@ -321,6 +329,14 @@ try {
   flow = flowCookie(await openFlowKey(DATA))
 } catch (err) {
   console.error(`Sign-ins could not be set up (${err.message}). Nothing was changed; the server will not start.`)
+  process.exit(EX_CONFIG)
+}
+// The admin's notes open now, so a folder that cannot be read stops the start instead of the first request.
+let adminRecords
+try {
+  adminRecords = (await accounts.storeFor(config.adminId)).index.size
+} catch (err) {
+  console.error(`The admin's notes could not be opened (${err.code ?? err.message}). Nothing was changed; the server will not start.`)
   process.exit(EX_CONFIG)
 }
 // 30 starts in 15 minutes for each visitor.
@@ -375,10 +391,16 @@ async function api(req, res, route) {
   if (!entry) return send(res, 401, { error: 'Sign in first.' })
   if (entry.status === 'pending') return send(res, 403, { error: 'Your account is waiting for approval.' })
   if (entry.status !== 'approved') return send(res, 401, { error: 'Sign in first.' })
-  // Each account's own folder comes with the next task. Until then the one store is the admin's, and nobody else is let near it.
-  if (!accounts.isAdmin(who.accountId)) return send(res, 403, { error: 'Your notes are not set up on this server yet.' })
+  // Summaries are made with the admin's GetFlashed key, so they are his alone.
+  const admin = accounts.isAdmin(who.accountId)
+  if (route === '/summary' && !admin) return send(res, 403, { error: 'Summaries are not available on this account.' })
 
   if (route === '/storage') {
+    if (!admin) {
+      // Other accounts have a limit on pictures, and that is the whole of their storage as far as they can tell.
+      const used = (await accounts.storeFor(who.accountId)).pictureBytes()
+      return send(res, 200, { total: config.pictureLimitBytes, used, available: Math.max(0, config.pictureLimitBytes - used) })
+    }
     try {
       // The notes live on their own disk, so this is how full that disk is.
       const fsStat = await fsp.statfs(DATA)
@@ -389,13 +411,15 @@ async function api(req, res, route) {
       return send(res, 500, { error: 'Could not read storage.' })
     }
   }
+  // The account's own folder, and no other: the id comes from the session, never from the request.
+  const store = await accounts.storeFor(who.accountId)
   if (route === '/sync') {
     const body = await readJson(req, MAX_BODY)
     if (!body || typeof body !== 'object') return send(res, 400, { error: 'Bad request.' })
     const reply = await store.inTurn(() => store.sync(body))
     return send(res, reply.status, reply.text)
   }
-  if (route.startsWith('/asset/')) return asset(store, req, res, route.slice('/asset/'.length))
+  if (route.startsWith('/asset/')) return asset(store, req, res, route.slice('/asset/'.length), { limit: admin ? null : config.pictureLimitBytes })
   return req.method === 'GET' ? readSummary(store, req, res) : summary(store, req, res)
 }
 
@@ -485,7 +509,7 @@ for (const name of ['NOTES_PASSWORD', 'TIDAL_SYNC_KEY']) {
 
 server.listen(PORT, HOST, () => {
   console.log(`Notes is running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`)
-  console.log(`Notes are stored in ${STORE_DIR} (${store.index.size} records)`)
+  console.log(`The admin's notes are in ${path.join(DATA, 'accounts', config.adminId)} (${adminRecords} records)`)
   if (!fs.existsSync(path.join(DIST, 'index.html'))) {
     console.warn(`No built app found in ${DIST}. Run "npm run build" first.`)
   }
@@ -495,6 +519,6 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     server.close()
     // Let a request that is being written finish, then stop.
-    Promise.allSettled([store.inTurn(() => store.close()), accounts.flush()]).finally(() => process.exit(0))
+    Promise.allSettled([accounts.closeAll(), accounts.flush()]).finally(() => process.exit(0))
   })
 }

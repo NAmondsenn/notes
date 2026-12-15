@@ -10,7 +10,7 @@
 import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { writeAtomic, sha } from './store.mjs'
+import { openStore, writeAtomic, sha } from './store.mjs'
 import { ACCOUNT_ID } from './config.mjs'
 
 export const SESSION_DAYS = 90
@@ -42,9 +42,9 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 
 /**
  * @param {string} dataDir NOTES_DATA
- * @param {{ adminId: string, client?: object, now?: () => number }} options `client` is the Tidal client (used by checkStatus from Task 6)
+ * @param {{ adminId: string, client?: object, now?: () => number, onNotebookChange?: (id: string) => void }} options `client` is the Tidal client (used by checkStatus from Task 6); `onNotebookChange` is told which account changed a notebook
  */
-export async function openAccounts(dataDir, { adminId, client, now = Date.now }) {
+export async function openAccounts(dataDir, { adminId, client, now = Date.now, onNotebookChange = () => {} }) {
   const ACCOUNTS = path.join(dataDir, 'accounts.json')
   const SESSIONS = path.join(dataDir, 'sessions.json')
 
@@ -74,6 +74,11 @@ export async function openAccounts(dataDir, { adminId, client, now = Date.now })
     queue = job.catch(() => {})
     return job
   }
+
+  // Each account's notes: one store in accounts/<id>/, opened on first use and kept. The promise is cached, so two
+  // requests arriving together open it once.
+  const ACCOUNTS_DIR = path.join(dataDir, 'accounts')
+  const stores = new Map()
 
   function dropSessionsOf(id) {
     for (const [hash, s] of sessions) if (s.accountId === id) sessions.delete(hash)
@@ -174,6 +179,40 @@ export async function openAccounts(dataDir, { adminId, client, now = Date.now })
       const live = new Set()
       for (const s of sessions.values()) if (at - s.lastSeen <= SESSION_MS) live.add(s.accountId)
       return [...accounts.values()].filter((entry) => !entry.ended && entry.grant && live.has(entry.id))
+    },
+
+    /**
+     * This account's store, opened on first use. The id is checked as a lowercase UUID, and the folder must sit
+     * directly inside accounts/, before anything is made on disk.
+     */
+    storeFor(id) {
+      if (typeof id !== 'string' || !ACCOUNT_ID.test(id)) return Promise.reject(new TypeError('The account id is not a lowercase UUID.'))
+      const dir = path.join(ACCOUNTS_DIR, id)
+      if (path.dirname(dir) !== ACCOUNTS_DIR) return Promise.reject(new TypeError('The account folder is outside accounts/.'))
+      let opening = stores.get(id)
+      if (!opening) {
+        opening = openStore(dir, { onNotebookChange: () => onNotebookChange(id) })
+        stores.set(id, opening)
+        // A store that failed to open is not kept, so the next request tries again.
+        opening.catch(() => {
+          if (stores.get(id) === opening) stores.delete(id)
+        })
+      }
+      return opening
+    },
+
+    /** Closes the account's store (after its pending changes) and forgets it; the next storeFor opens it afresh. */
+    async closeStore(id) {
+      const opening = stores.get(id)
+      if (!opening) return
+      stores.delete(id)
+      const store = await opening.catch(() => null)
+      if (store) await store.inTurn(() => store.close())
+    },
+
+    /** Closes every open store; the server does this on the way out. */
+    async closeAll() {
+      await Promise.allSettled([...stores.keys()].map((id) => self.closeStore(id)))
     },
 
     /** Resolves when every save so far has been written; the server waits for it before it exits. */
