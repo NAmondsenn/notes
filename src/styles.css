@@ -29,6 +29,8 @@
   --doc-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --mono-font: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
+  --ui-zoom: 1;
+
   color-scheme: light;
 }
 
@@ -1823,6 +1825,34 @@ button.fc-row:hover {
   width: max-content;
 }
 
+/* A page shown larger or smaller than its true size (see useFitScale), whatever it holds. */
+.page.is-scaled {
+  width: 794px;
+  max-width: none;
+  margin: 0;
+  transform-origin: 0 0;
+}
+
+/*
+ * On a wide screen at normal browser zoom, the bars, sidebar, menus and dialogs and the page are
+ * shown 1.2 times larger. The page is scaled in NoteView; zoom is never used on the page or above it.
+ * Keep the query in step with WIDE_QUERY in lib/uiZoom.ts.
+ */
+@media screen and (min-width: 1600px) and (max-resolution: 1dppx) {
+  :root {
+    --ui-zoom: 1.2;
+  }
+
+  .sidebar,
+  .topbar,
+  .toolbar,
+  .popover,
+  .dialog,
+  .switcher {
+    zoom: var(--ui-zoom);
+  }
+}
+
 /* The text lies between the pictures placed behind it and everything drawn over it. */
 .doc-wrap {
   position: relative;
@@ -3032,7 +3062,8 @@ kbd {
     height: auto !important;
   }
 
-  .page.is-fixed {
+  .page.is-fixed,
+  .page.is-scaled {
     width: auto;
     transform: none !important;
   }

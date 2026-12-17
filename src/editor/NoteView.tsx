@@ -62,6 +62,7 @@ import { DrawBar } from '../ink/DrawBar'
 import { overlayPictures } from '../ink/export'
 import { overlayOf } from '../ink/extension'
 import { InkLayer, type EditRequest, type InkState } from '../ink/InkLayer'
+import { fitScale, isWideScreen, WIDE_QUERY, WIDE_ZOOM } from '../lib/uiZoom'
 import { DEFAULT_DRAW, PAGE_WIDTH, type DrawSettings } from '../ink/model'
 
 const ImageEditor = lazy(() => import('../ink/ImageEditor'))
@@ -385,7 +386,7 @@ function NoteEditor({
   // On a small screen the page can be switched between fitting the width and full size.
   const [fullSize, setFullSize] = useState(false)
   const scale = fullSize ? 1 : fit
-  const shrunk = fixed && scale < 1
+  const shrunk = scale !== 1
 
   useLayoutEffect(() => {
     if (!pageEl || !shrunk) return
@@ -965,6 +966,7 @@ function NoteEditor({
             className={cx(
               'page',
               fixed && 'is-fixed',
+              shrunk && 'is-scaled',
               pagesOn && 'is-pages',
               hasInk && 'has-ink',
               drawing && 'is-drawing',
@@ -973,7 +975,7 @@ function NoteEditor({
             )}
             style={
               {
-                ...(shrunk && { transform: `scale(${scale})`, '--inv': 1 / scale }),
+                ...(shrunk && { transform: `scale(${scale})`, '--inv': Math.max(1, 1 / scale) }),
                 ...(pagesOn && { '--sheets': sheets.pages }),
               } as CSSProperties
             }
@@ -1131,23 +1133,27 @@ function placeAt(editor: Editor, y: number): Place | null {
   return { pos, top: view.coordsAtPos(pos).top }
 }
 
-/** How much a full-size page has to shrink to fit the space it is shown in. */
-function useFitScale(canvas: HTMLElement | null, enabled: boolean): number {
+function useFitScale(canvas: HTMLElement | null, shrink: boolean): number {
   const [scale, setScale] = useState(1)
   useLayoutEffect(() => {
-    if (!canvas || !enabled) {
+    if (!canvas) {
       setScale(1)
       return
     }
     const measure = () => {
       const style = getComputedStyle(canvas)
       const room = canvas.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-      setScale(Math.round(Math.min(1, Math.max(0.2, room / PAGE_WIDTH)) * 1000) / 1000)
+      setScale(fitScale(room, shrink, isWideScreen() ? WIDE_ZOOM : 1))
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(canvas)
-    return () => observer.disconnect()
-  }, [canvas, enabled])
+    const wide = window.matchMedia(WIDE_QUERY)
+    wide.addEventListener('change', measure)
+    return () => {
+      observer.disconnect()
+      wide.removeEventListener('change', measure)
+    }
+  }, [canvas, shrink])
   return scale
 }

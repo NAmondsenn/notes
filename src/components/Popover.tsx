@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Compone
 import { createPortal } from 'react-dom'
 import { Check, Ellipsis } from 'lucide-react'
 import { cx } from '../lib/util'
+import { inZoomUnits, uiZoom } from '../lib/uiZoom'
 
 interface PopoverProps {
   open: boolean
@@ -33,7 +34,7 @@ export function Popover({ open, anchor, onClose, align = 'start', className, chi
       left = Math.max(8, Math.min(left, vw - p.width - 8))
       let top = a.bottom + 6
       if (top + p.height > vh - 8) top = Math.max(8, a.top - p.height - 6)
-      setPos({ left, top })
+      setPos(inZoomUnits({ left, top }, uiZoom()))
     }
     place()
     window.addEventListener('resize', place)
