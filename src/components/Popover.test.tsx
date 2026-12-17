@@ -12,6 +12,7 @@ const box = (left: number, top: number, width: number, height: number) =>
 let host: HTMLDivElement
 let root: Root
 let anchor: HTMLButtonElement
+const realRect = Element.prototype.getBoundingClientRect
 
 beforeEach(() => {
   host = document.createElement('div')
@@ -33,6 +34,7 @@ afterEach(() => {
   host.remove()
   anchor.remove()
   document.documentElement.style.removeProperty('--ui-zoom')
+  Element.prototype.getBoundingClientRect = realRect
 })
 
 function show() {

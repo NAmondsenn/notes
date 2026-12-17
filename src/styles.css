@@ -1848,8 +1848,15 @@ button.fc-row:hover {
   .toolbar,
   .popover,
   .dialog,
-  .switcher {
+  .switcher,
+  .outline,
+  .toasts {
     zoom: var(--ui-zoom);
+  }
+
+  /* Keep the room for a classic scrollbar, so that it appearing cannot change the page's size. */
+  .canvas {
+    scrollbar-gutter: stable;
   }
 }
 

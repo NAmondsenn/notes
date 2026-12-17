@@ -62,7 +62,7 @@ import { DrawBar } from '../ink/DrawBar'
 import { overlayPictures } from '../ink/export'
 import { overlayOf } from '../ink/extension'
 import { InkLayer, type EditRequest, type InkState } from '../ink/InkLayer'
-import { fitScale, isWideScreen, WIDE_QUERY, WIDE_ZOOM } from '../lib/uiZoom'
+import { fitScale, growSlack, isWideScreen, WIDE_QUERY, WIDE_ZOOM } from '../lib/uiZoom'
 import { DEFAULT_DRAW, PAGE_WIDTH, type DrawSettings } from '../ink/model'
 
 const ImageEditor = lazy(() => import('../ink/ImageEditor'))
@@ -386,16 +386,16 @@ function NoteEditor({
   // On a small screen the page can be switched between fitting the width and full size.
   const [fullSize, setFullSize] = useState(false)
   const scale = fullSize ? 1 : fit
-  const shrunk = scale !== 1
+  const scaled = scale !== 1
 
   useLayoutEffect(() => {
-    if (!pageEl || !shrunk) return
+    if (!pageEl || !scaled) return
     const update = () => setPageHeight(pageEl.offsetHeight)
     update()
     const observer = new ResizeObserver(update)
     observer.observe(pageEl)
     return () => observer.disconnect()
-  }, [pageEl, shrunk])
+  }, [pageEl, scaled])
 
   useLayoutEffect(() => {
     if (!editor) return
@@ -957,7 +957,7 @@ function NoteEditor({
         <div className={cx('canvas', fixed && 'is-fixed')} ref={setCanvasEl}>
           <div
             className="page-fit"
-            style={shrunk ? { width: PAGE_WIDTH * scale, height: pageHeight * scale } : undefined}
+            style={scaled ? { width: PAGE_WIDTH * scale, height: pageHeight * scale } : undefined}
           >
           <article
             ref={setPageEl}
@@ -966,7 +966,7 @@ function NoteEditor({
             className={cx(
               'page',
               fixed && 'is-fixed',
-              shrunk && 'is-scaled',
+              scaled && 'is-scaled',
               pagesOn && 'is-pages',
               hasInk && 'has-ink',
               drawing && 'is-drawing',
@@ -975,7 +975,7 @@ function NoteEditor({
             )}
             style={
               {
-                ...(shrunk && { transform: `scale(${scale})`, '--inv': Math.max(1, 1 / scale) }),
+                ...(scaled && { transform: `scale(${scale})`, '--inv': Math.max(1, 1 / scale) }),
                 ...(pagesOn && { '--sheets': sheets.pages }),
               } as CSSProperties
             }
@@ -1035,7 +1035,7 @@ function NoteEditor({
                   wrap={docWrapEl}
                   canvas={canvasEl}
                   rail={canvasWrapEl}
-                  scale={shrunk ? scale : 1}
+                  scale={scaled ? scale : 1}
                   focus={!narrow}
                 />
               )}
@@ -1133,6 +1133,7 @@ function placeAt(editor: Editor, y: number): Place | null {
   return { pos, top: view.coordsAtPos(pos).top }
 }
 
+/** How much the page is scaled to suit the space it is shown in (see fitScale). */
 function useFitScale(canvas: HTMLElement | null, shrink: boolean): number {
   const [scale, setScale] = useState(1)
   useLayoutEffect(() => {
@@ -1143,7 +1144,7 @@ function useFitScale(canvas: HTMLElement | null, shrink: boolean): number {
     const measure = () => {
       const style = getComputedStyle(canvas)
       const room = canvas.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-      setScale(fitScale(room, shrink, isWideScreen() ? WIDE_ZOOM : 1))
+      setScale((now) => fitScale(room, shrink, isWideScreen() ? WIDE_ZOOM : 1, now, growSlack()))
     }
     measure()
     const observer = new ResizeObserver(measure)

@@ -4,7 +4,7 @@ import { PAGE_WIDTH } from '../ink/model'
 export const WIDE_ZOOM = 1.2
 
 /** The screens that get it: wide, and not already magnified by a high pixel ratio or browser zoom. Keep in step with styles.css. */
-export const WIDE_QUERY = '(min-width: 1600px) and (max-resolution: 1dppx)'
+export const WIDE_QUERY = 'screen and (min-width: 1600px) and (max-resolution: 1dppx)'
 
 export function isWideScreen(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(WIDE_QUERY).matches
@@ -27,13 +27,27 @@ export function inZoomUnits(position: { left: number; top: number }, zoom: numbe
 }
 
 /**
+ * Where scrollbar-gutter is not supported, a page that has grown stays grown until the room is
+ * this much short, so that a scrollbar coming and going (up to about 17px) cannot flip it
+ * between sizes on every frame. Where it is supported the canvas keeps room for the scrollbar
+ * and no slack is needed (a page never overflows its canvas by more than a pixel).
+ */
+export const GROW_SLACK = 24
+
+export function growSlack(): number {
+  return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('scrollbar-gutter', 'stable') ? 0 : GROW_SLACK
+}
+
+/**
  * How much the page is scaled for the room it is shown in. A full-size page (handwriting,
  * free pictures, pages view) shrinks to fit a small screen. On a wide screen every page grows
- * to `grow` (1.2) once there is room for all of it, and never part of the way.
+ * to `grow` (1.2) once there is room for all of it, and never part of the way. `current` is
+ * the scale it has now: a grown page gives up only when the room is `slack` short.
  */
-export function fitScale(room: number, shrink: boolean, grow = 1): number {
+export function fitScale(room: number, shrink: boolean, grow = 1, current = 1, slack = GROW_SLACK): number {
   const natural = room / PAGE_WIDTH
-  if (grow > 1 && natural >= grow) return grow
+  const needed = grow - (current === grow ? slack / PAGE_WIDTH : 0)
+  if (grow > 1 && natural >= needed) return grow
   if (!shrink) return 1
   return Math.round(Math.min(1, Math.max(0.2, natural)) * 1000) / 1000
 }
