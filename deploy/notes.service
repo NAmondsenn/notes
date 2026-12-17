@@ -16,7 +16,8 @@ WorkingDirectory=/opt/notes
 EnvironmentFile=/etc/notes.env
 Environment=NOTES_DATA=/var/lib/notes
 Environment=PORT=8787
-ExecStart=/usr/bin/node /opt/notes/server/server.mjs
+# Node 24 from /opt/node24: the accounts version needs Node 22 or later, and /usr/bin/node on the container is v20.
+ExecStart=/opt/node24/bin/node /opt/notes/server/server.mjs
 Restart=on-failure
 RestartSec=3
 # 78 is a start that needs a person (a missing or bad setting, or an old-notes copy that did not match): the

@@ -285,4 +285,5 @@ test('a missing admin id exits 78 too, and the service file does not restart on 
   assert.match(run.output(), /TIDAL_ADMIN_ACCOUNT_ID/)
   const unit = fs.readFileSync(new URL('../deploy/notes.service', import.meta.url), 'utf8')
   assert.match(unit, /^RestartPreventExitStatus=78$/m)
+  assert.match(unit, /^ExecStart=\/opt\/node24\/bin\/node \/opt\/notes\/server\/server\.mjs$/m)
 })
