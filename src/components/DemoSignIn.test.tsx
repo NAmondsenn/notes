@@ -61,7 +61,8 @@ describe('the Tidal section in the sidebar', () => {
     expect(container.querySelector('.demo-switch')?.textContent).toBe('New here? Create an account')
     expect(container.querySelector('.demo-switch a')?.textContent).toBe('Create an account')
     expect(container.querySelector('.demo-switch a')?.getAttribute('href')).toBe('auth/start?via=signup')
-    expect(container.querySelector('.demo-fine')?.textContent).toBe("This preview doesn't save changes.")
+    expect(container.querySelector('.demo-fine')).toBeNull()
+    expect(text()).not.toContain("This preview doesn't save changes.")
   })
 
   test('there are no username or password boxes, only links', async () => {
@@ -133,7 +134,7 @@ describe('the waiting card', () => {
     )
     expect(text()).not.toContain('Sign in with Tidal')
     expect(hrefs().length).toBe(0)
-    expect(text()).toContain("This preview doesn't save changes.")
+    expect(text()).not.toContain("This preview doesn't save changes.")
     expect(text()).not.toContain('New here?')
     expect(fetchAuthOptions).not.toHaveBeenCalled()
   })

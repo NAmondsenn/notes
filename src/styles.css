@@ -3944,15 +3944,6 @@ kbd {
   text-decoration: underline;
 }
 
-.demo-fine {
-  margin: 0;
-  text-align: center;
-  color: var(--ink-3);
-  font-size: 12px;
-  line-height: 1.4;
-  text-wrap: balance;
-}
-
 .demo-notice {
   margin: 0;
   padding: 8px 10px;

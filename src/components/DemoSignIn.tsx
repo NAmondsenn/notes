@@ -41,7 +41,6 @@ export function TidalSection({ boot }: { boot: FrontBoot }) {
         </p>
       ))}
       {pending ? <WaitingCard name={pending.displayName} /> : <SignInCard google={google} />}
-      <p className="demo-fine">This preview doesn&apos;t save changes.</p>
     </section>
   )
 }

@@ -80,9 +80,10 @@ describe('the signed-out page is the app in demo mode', () => {
     await boot(out)
     const foot = container.querySelector('.sb-foot')!
     expect(foot.querySelector('.demo-card')).not.toBeNull()
-    for (const words of ['Keep your notes', 'Sign in with Tidal', 'Continue with Google', 'Create an account', "This preview doesn't save changes."]) {
+    for (const words of ['Keep your notes', 'Sign in with Tidal', 'Continue with Google', 'Create an account']) {
       expect(foot.textContent).toContain(words)
     }
+    expect(foot.textContent).not.toContain("This preview doesn't save changes.")
     // No sync row, no Tidal timer pill, no summary button.
     expect(foot.querySelector('.sync-btn')).toBeNull()
     expect(container.querySelector('.tidal')).toBeNull()
