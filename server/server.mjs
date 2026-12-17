@@ -6,8 +6,8 @@
  * person's devices stay in step. It has no dependencies beyond Node itself
  * (version 18 or newer) and stores everything as plain files under NOTES_DATA.
  *
- * Visitors who are not signed in see the admin's numbers (counts only, see preview.mjs) at /api/preview, and the page asks
- * /api/auth-options whether Tidal offers Google.
+ * A visitor who is not signed in is shown a demo that runs entirely in the page; the page only asks /api/auth-options
+ * whether Tidal offers Google.
  *
  * Each account's notes are in NOTES_DATA/accounts/<Tidal account id>/, opened when that account first uses them.
  *
@@ -40,7 +40,6 @@ import { tidalClient, refusalOf } from './tidal-client.mjs'
 import { openAccounts } from './accounts.mjs'
 import { startDeletedSweep } from './deleted.mjs'
 import { startTidalRounds } from './tidal-sync.mjs'
-import { previewNumbers } from './preview.mjs'
 import { openFlowKey, flowCookie, authStart, authCallback, sessionOf, sessionToken, sessionCookie, SESSION_COOKIE } from './auth.mjs'
 
 // A start that cannot work until someone changes something exits with 78 (EX_CONFIG), and the service file tells
@@ -418,35 +417,13 @@ const CHANGES = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 /* ---------- What visitors see before signing in ---------- */
 
-const PREVIEW_MS = 60_000
 const OPTIONS_MS = 5 * 60_000
 // An answer that is only "Tidal can't be reached" is kept briefly: long enough that a crowd costs one call, short enough
 // that Google appears soon after Tidal is back.
 const OPTIONS_FAILED_MS = 30_000
 
-// The last numbers made and when. The promise is what is kept, so visitors arriving together share one pass over the notes.
-let previewCache = null
 // The answer about Google and when it runs out.
 let optionsCache = null
-
-/** The admin's numbers, made at most once a minute. A failed pass is not kept. */
-function adminNumbers() {
-  const now = Date.now()
-  if (previewCache && now - previewCache.at < PREVIEW_MS) return previewCache.numbers
-  const entry = { at: now, numbers: accounts.storeFor(config.adminId).then((store) => previewNumbers(store, now)) }
-  previewCache = entry
-  entry.numbers.catch(() => {
-    if (previewCache === entry) previewCache = null
-  })
-  return entry.numbers
-}
-
-async function preview(req, res) {
-  if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed.' }, { Allow: 'GET' })
-  // previewNumbers builds each value itself, from counts and dates of weeks; nothing from a note is passed through.
-  const { totals, thisWeek, weeks } = await adminNumbers()
-  return send(res, 200, { totals, thisWeek, weeks }, { 'Cache-Control': 'public, max-age=60' })
-}
 
 /**
  * Whether Tidal offers Google, asked of Tidal at most every 5 minutes (a call under way is shared, so a crowd is one call).
@@ -485,7 +462,6 @@ async function api(req, res, route) {
     // "folio" (the app's first name) is how the app recognises its server.
     return send(res, 200, { folio: 2 })
   }
-  if (route === '/preview') return preview(req, res)
   if (route === '/auth-options') return authOptions(req, res)
   if (route === '/me' && req.method === 'GET') {
     const who = sessionFor(req, res)
