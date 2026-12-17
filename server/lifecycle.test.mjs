@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { startFakeTidal, APP_KEY } from './testing/fake-tidal.mjs'
 import { ADMIN_ID, startNotes, signInAs, api } from './testing/rig.mjs'
+import { startFakeAnthropic, TEST_API_KEY } from './testing/fake-anthropic.mjs'
 import { openAccounts } from './accounts.mjs'
 import { tidalClient } from './tidal-client.mjs'
 import { sweepDeletedAccounts, startDeletedSweep, DELETE_AFTER_MS } from './deleted.mjs'
@@ -707,33 +708,13 @@ test('/api/me waits at most 5 seconds for a check and then answers from what it 
 
 /* ---------- Summaries for the admin only ---------- */
 
-/** A GetFlashed that counts what it is asked. */
-async function fakeGetFlashed() {
-  const seen = []
-  const server = http.createServer((req, res) => {
-    seen.push({ url: req.url, authorization: req.headers.authorization })
-    req.resume()
-    res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ text: 'A summary.' }))
-  })
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  return {
-    seen,
-    url: `http://127.0.0.1:${server.address().port}`,
-    close: () => {
-      server.closeAllConnections()
-      return new Promise((resolve) => server.close(resolve))
-    },
-  }
-}
-
 test('summaries are for the admin only', async (t) => {
-  const gf = await fakeGetFlashed()
-  t.after(() => gf.close())
+  const ai = await startFakeAnthropic()
+  t.after(() => ai.close())
   const tidal = await startFakeTidal()
   t.after(() => tidal.close())
   tidal.addAccount({ id: ADMIN_ID, username: 'nathaniel', role: 'admin' })
-  const notes = await startNotes({ FLASHCARDS_URL: gf.url }, { tidal })
+  const notes = await startNotes({ ANTHROPIC_API_KEY: TEST_API_KEY, ANTHROPIC_API_URL: ai.url }, { tidal })
   t.after(() => notes.stop())
   const user = tidal.addAccount()
   const other = await signInAs(notes, tidal, user.id)
@@ -760,15 +741,15 @@ test('summaries are for the admin only', async (t) => {
     req.write('x')
   })
   assert.equal(odd, 403)
-  assert.equal(gf.seen.length, 0, 'GetFlashed was never asked')
+  assert.equal(ai.seen.length, 0, 'the provider was never asked')
 
-  // The admin's goes through, with the key.
+  // The admin's goes through, with this server's key.
   const admin = await signInAs(notes, tidal, ADMIN_ID)
   const ok = await api(notes, admin, 'POST', `/summary${query}`, { title: 'Cells', text: 'text', images: [] })
   assert.equal(ok.status, 200)
-  assert.equal(gf.seen.length, 1)
-  assert.equal(gf.seen[0].authorization, `Bearer ${'s'.repeat(40)}`)
-  assert.equal(gf.seen[0].url, '/internal/ai/summary')
+  assert.equal(ai.seen.length, 1)
+  assert.equal(ai.seen[0].headers['x-api-key'], TEST_API_KEY)
+  assert.equal(ai.seen[0].url, '/v1/messages')
   assert.ok(fs.existsSync(path.join(notes.dataDir, 'accounts', ADMIN_ID, 'summaries')))
   assert.equal((await api(notes, admin, 'GET', '/summary?note=n1')).status, 200)
   assert.ok(!fs.existsSync(path.join(notes.dataDir, 'accounts', user.id, 'summaries')), 'the other account has no summaries')

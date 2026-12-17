@@ -123,9 +123,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
  * `stop({ keep: true })` leaves the folder for that.
  *
  * @param {Record<string, string | undefined>} [env]
- * @param {{ tidal?: { url: string }, dir?: string }} [options] `tidal` is a fake Tidal from startFakeTidal
+ * @param {{ tidal?: { url: string }, dir?: string, nodeArgs?: string[] }} [options] `tidal` is a fake Tidal from startFakeTidal;
+ *   `nodeArgs` go to node before the server's file (the service runs it with --expose-gc)
  */
-export async function startNotes(env = {}, { tidal, dir } = {}) {
+export async function startNotes(env = {}, { tidal, dir, nodeArgs = [] } = {}) {
   const root = dir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'notes-test-'))
   const dataDir = path.join(root, 'data')
   const distDir = path.join(root, 'dist')
@@ -139,7 +140,10 @@ export async function startNotes(env = {}, { tidal, dir } = {}) {
     TIDAL_PUBLIC_URL: 'http://tidal.test',
     TIDAL_APP_KEY: APP_KEY,
     TIDAL_ADMIN_ACCOUNT_ID: ADMIN_ID,
-    SUMMARY_KEY: 's'.repeat(40),
+    // Summaries are off unless a test turns them on, and never reach the real Anthropic API from here.
+    ANTHROPIC_API_KEY: undefined,
+    ANTHROPIC_API_URL: 'http://127.0.0.1:9',
+    NOTES_SUMMARY_MODEL: undefined,
     NOTES_DATA: dataDir,
     NOTES_DIST: distDir,
     PORT: String(port),
@@ -148,7 +152,7 @@ export async function startNotes(env = {}, { tidal, dir } = {}) {
   }
   const full = { ...process.env, ...settings }
   for (const name of Object.keys(full)) if (full[name] === undefined) delete full[name]
-  const child = spawn(process.execPath, [NOTES_SERVER], { env: full, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [...nodeArgs, NOTES_SERVER], { env: full, stdio: ['ignore', 'pipe', 'pipe'] })
   let text = ''
   child.stdout.on('data', (d) => (text += d))
   child.stderr.on('data', (d) => (text += d))

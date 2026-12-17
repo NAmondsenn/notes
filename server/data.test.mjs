@@ -262,7 +262,7 @@ test('a waiting account reaches no data and gets no folder', async (t) => {
 })
 
 test("only the admin makes summaries, and another account's summary list is its own", async (t) => {
-  const notes = await withNotes(t, { FLASHCARDS_URL: 'http://127.0.0.1:9' })
+  const notes = await withNotes(t, { ANTHROPIC_API_KEY: 'sk-ant-test-key', ANTHROPIC_API_URL: 'http://127.0.0.1:9' })
   const b = await newAccount(notes)
   const query = 'note=n&hash=ab&read=0&total=0'
   const post = await api(notes, b.cookie, 'POST', `/summary?${query}`, { title: 't', text: 'x', images: [] })

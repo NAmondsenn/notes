@@ -4,6 +4,7 @@
  */
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DEFAULT_SUMMARY_MODEL, DEFAULT_API_URL } from './summary-ai.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 
@@ -42,10 +43,13 @@ export function readConfig(env) {
     tidalPublicUrl: trimSlashes(env.TIDAL_PUBLIC_URL),
     appKey: keyFrom(env, 'TIDAL_APP_KEY'),
     adminId,
-    summaryKey: keyFrom(env, 'SUMMARY_KEY'),
-    flashcardsUrl: trimSlashes(env.FLASHCARDS_URL),
-    summaryTimeoutMs: Number(env.FLASHCARDS_TIMEOUT_MS) || 100_000,
-    summaryUploadTimeoutMs: Number(env.FLASHCARDS_UPLOAD_TIMEOUT_MS) || 60_000,
+    // Summaries are made with this server's own Anthropic key; without one they are off.
+    anthropicKey: env.ANTHROPIC_API_KEY ?? '',
+    summaryModel: env.NOTES_SUMMARY_MODEL || DEFAULT_SUMMARY_MODEL,
+    // Only the tests change this, to point at a stand-in for the Anthropic API.
+    anthropicUrl: trimSlashes(env.ANTHROPIC_API_URL) || DEFAULT_API_URL,
+    summaryTimeoutMs: positiveInteger(env, 'NOTES_SUMMARY_TIMEOUT_MS', 90_000),
+    summaryUploadTimeoutMs: positiveInteger(env, 'NOTES_SUMMARY_UPLOAD_TIMEOUT_MS', 60_000),
     // One account's pictures, in bytes. A setting so that tests can use a small limit.
     pictureLimitBytes: positiveInteger(env, 'NOTES_PICTURE_LIMIT_BYTES', 1024 ** 3),
   }

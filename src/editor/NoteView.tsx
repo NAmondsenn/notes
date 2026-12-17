@@ -194,7 +194,7 @@ function NoteEditor({
   // The summary panel works the same way, and only one of the two is open at a time.
   const [summaryPinned, setSummaryPinned] = useLocalState('folio.summary', false)
   const [summarySheet, setSummarySheet] = useState(false)
-  // Only the admin has summaries (they use his GetFlashed key), so for anyone else the panel is never open.
+  // Only the admin has summaries (they use the server's own AI key), so for anyone else the panel is never open.
   const isAdmin = useAccount()?.role === 'admin'
   const summaryOpen = isAdmin && !trashed && (narrow ? summarySheet : summaryPinned)
   const setSummaryOpen = narrow ? setSummarySheet : setSummaryPinned

@@ -10,14 +10,15 @@ Wants=network-online.target
 User=notes
 Group=notes
 WorkingDirectory=/opt/notes
-# Holds TIDAL_URL, TIDAL_PUBLIC_URL, TIDAL_APP_KEY, TIDAL_ADMIN_ACCOUNT_ID, SUMMARY_KEY and, if wanted,
-# NOTES_PICTURE_LIMIT_BYTES and the GetFlashed link (README, "Linking Tidal and GetFlashed"). Keep it
+# Holds TIDAL_URL, TIDAL_PUBLIC_URL, TIDAL_APP_KEY, TIDAL_ADMIN_ACCOUNT_ID and, if wanted, ANTHROPIC_API_KEY
+# (for summaries) and NOTES_PICTURE_LIMIT_BYTES (README, "Settings: Tidal and summaries"). Keep it
 # readable by root only.
 EnvironmentFile=/etc/notes.env
 Environment=NOTES_DATA=/var/lib/notes
 Environment=PORT=8787
 # Node 24 from /opt/node24: the accounts version needs Node 22 or later, and /usr/bin/node on the container is v20.
-ExecStart=/opt/node24/bin/node /opt/notes/server/server.mjs
+# --expose-gc lets the server hand memory back straight after each AI summary (a request can be about 10 MB).
+ExecStart=/opt/node24/bin/node --expose-gc /opt/notes/server/server.mjs
 Restart=on-failure
 RestartSec=3
 # 78 is a start that needs a person (a missing or bad setting, or an old-notes copy that did not match): the

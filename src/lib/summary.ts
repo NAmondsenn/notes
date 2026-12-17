@@ -10,7 +10,7 @@ import { RunFailure } from './summaryRuns'
 
 const UNREACHABLE = "Couldn't reach the server. Check your connection, or try a smaller note."
 
-/** The most pictures one summary reads (GetFlashed refuses more). */
+/** The most pictures one summary reads (the server refuses more). */
 export const MAX_PICTURES = 20
 /** Base64 characters across all pictures: the server takes 10 MB a request, and the text needs room too. */
 export const MAX_REQUEST_CHARS = 9.5 * 1024 * 1024
@@ -60,8 +60,6 @@ export function summaryMessage(status: number, serverMessage: string | undefined
   const said = typeof serverMessage === 'string' ? serverMessage.trim() : ''
   // A proxy in front of the server can refuse a big upload with a page of its own, which has no message to read.
   if (status === 413) return said || 'That note is too big to summarise.'
-  // GetFlashed says "Settings"; the key is saved in GetFlashed, not here.
-  if (status === 400 && /api key/i.test(said)) return said.replace(/\bSettings\b/, 'GetFlashed Settings')
   return said || 'The summary could not be made. Try again.'
 }
 

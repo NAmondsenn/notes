@@ -161,7 +161,8 @@ test('readConfig refuses a missing or non-UUID admin id, and short keys', () => 
   assert.throws(() => readConfig({ TIDAL_ADMIN_ACCOUNT_ID: 'nathaniel' }), /TIDAL_ADMIN_ACCOUNT_ID/)
   assert.throws(() => readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN.toUpperCase() }), /TIDAL_ADMIN_ACCOUNT_ID/)
   assert.throws(() => readConfig({ ...good, TIDAL_APP_KEY: 'short' }), /TIDAL_APP_KEY/)
-  assert.throws(() => readConfig({ ...good, SUMMARY_KEY: 'k'.repeat(31) }), /SUMMARY_KEY/)
+  assert.throws(() => readConfig({ ...good, NOTES_SUMMARY_TIMEOUT_MS: 'soon' }), /NOTES_SUMMARY_TIMEOUT_MS/)
+  assert.throws(() => readConfig({ ...good, NOTES_SUMMARY_UPLOAD_TIMEOUT_MS: '0' }), /NOTES_SUMMARY_UPLOAD_TIMEOUT_MS/)
   assert.ok(ACCOUNT_ID.test(ADMIN))
   assert.equal(ACCOUNT_ID.test('../x'), false)
 })
@@ -172,21 +173,26 @@ test('readConfig reads the settings, trims the slashes and keeps the defaults', 
     TIDAL_URL: 'http://127.0.0.1:8790//',
     TIDAL_PUBLIC_URL: 'https://tidal.amondsen.uk/',
     TIDAL_APP_KEY: 'a'.repeat(32),
-    SUMMARY_KEY: 'b'.repeat(40),
-    FLASHCARDS_URL: 'http://127.0.0.1:3005/',
+    ANTHROPIC_API_KEY: 'sk-ant-test-key',
     NOTES_DATA: '/srv/notes',
     PORT: '9000',
   })
   assert.equal(config.tidalUrl, 'http://127.0.0.1:8790')
   assert.equal(config.tidalPublicUrl, 'https://tidal.amondsen.uk')
-  assert.equal(config.flashcardsUrl, 'http://127.0.0.1:3005')
+  assert.equal(config.anthropicKey, 'sk-ant-test-key')
   assert.equal(config.dataDir, '/srv/notes')
   assert.equal(config.port, 9000)
   assert.equal(config.adminId, ADMIN)
   assert.equal(config.pictureLimitBytes, 1024 ** 3)
   assert.equal(config.host, '0.0.0.0')
-  assert.equal(config.summaryTimeoutMs, 100_000)
+  assert.equal(config.summaryModel, 'claude-sonnet-5-5')
+  assert.equal(config.anthropicUrl, 'https://api.anthropic.com')
+  assert.equal(config.summaryTimeoutMs, 90_000)
   assert.equal(config.summaryUploadTimeoutMs, 60_000)
+  const summaries = readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, NOTES_SUMMARY_MODEL: 'claude-test', ANTHROPIC_API_URL: 'http://127.0.0.1:9/' })
+  assert.equal(summaries.anthropicKey, '', 'no key: summaries are off')
+  assert.equal(summaries.summaryModel, 'claude-test')
+  assert.equal(summaries.anthropicUrl, 'http://127.0.0.1:9')
   assert.equal(readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, NOTES_PICTURE_LIMIT_BYTES: '5000' }).pictureLimitBytes, 5000)
   assert.throws(() => readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, NOTES_PICTURE_LIMIT_BYTES: 'lots' }), /NOTES_PICTURE_LIMIT_BYTES/)
 })
@@ -285,5 +291,8 @@ test('a missing admin id exits 78 too, and the service file does not restart on 
   assert.match(run.output(), /TIDAL_ADMIN_ACCOUNT_ID/)
   const unit = fs.readFileSync(new URL('../deploy/notes.service', import.meta.url), 'utf8')
   assert.match(unit, /^RestartPreventExitStatus=78$/m)
-  assert.match(unit, /^ExecStart=\/opt\/node24\/bin\/node \/opt\/notes\/server\/server\.mjs$/m)
+  // Node 24, with --expose-gc so memory goes back straight after a summary; the drop-in says the same.
+  const start = /^ExecStart=\/opt\/node24\/bin\/node --expose-gc \/opt\/notes\/server\/server\.mjs$/m
+  assert.match(unit, start)
+  assert.match(fs.readFileSync(new URL('../deploy/notes-accounts.conf', import.meta.url), 'utf8'), start)
 })

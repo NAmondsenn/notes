@@ -137,9 +137,6 @@ describe('summaryMessage', () => {
   test('413, 429, 502 and 504 show the server message', () => {
     for (const status of [413, 429, 502, 504]) expect(summaryMessage(status, 'Server words.')).toBe('Server words.')
   })
-  test('a missing key points to GetFlashed Settings', () => {
-    expect(summaryMessage(400, 'No API key. Add one in Settings.')).toBe('No API key. Add one in GetFlashed Settings.')
-  })
   test('another 400 shows its message', () => {
     expect(summaryMessage(400, 'Nothing to summarise.')).toBe('Nothing to summarise.')
   })
@@ -219,8 +216,8 @@ describe('the stored summary', () => {
   test('a failed request throws words for him and keeps the older summary', async () => {
     localStorage.setItem('folio.summary.acc1.n1', JSON.stringify(stored({ text: 'Older.' })))
     const ask = () => requestSummary({ noteId: 'n1', title: 't', text: 'x', images: [], read: 0, total: 0 }, new AbortController().signal)
-    sync.serverFetch.mockResolvedValue(reply(502, { error: 'GetFlashed can’t be reached right now.' }))
-    await expect(ask()).rejects.toThrow(new RunFailure('GetFlashed can’t be reached right now.'))
+    sync.serverFetch.mockResolvedValue(reply(502, { error: 'Could not reach the AI provider. Try again.' }))
+    await expect(ask()).rejects.toThrow(new RunFailure('Could not reach the AI provider. Try again.'))
     sync.serverFetch.mockResolvedValue(reply(401, { error: 'Sign in first.' }))
     await expect(ask()).rejects.toThrow(/sign-in/)
     expect(sync.syncNow).toHaveBeenCalledTimes(1)

@@ -20,14 +20,13 @@
  *   NOTES_DIST      the built app to serve      (default: ../dist)
  *   PORT            port to listen on           (default: 8787)
  *   HOST            address to listen on        (default: 0.0.0.0)
- *   SUMMARY_KEY     32 or more characters, shared with GetFlashed only
- *   FLASHCARDS_URL  GetFlashed's address, e.g. http://127.0.0.1:3005 (optional); with SUMMARY_KEY, notes can be summarised, and each summary is kept as a file in NOTES_DATA/summaries
- *   FLASHCARDS_TIMEOUT_MS  how long to wait for a summary (default: 100000, a little over GetFlashed's own 90 seconds)
- *   FLASHCARDS_UPLOAD_TIMEOUT_MS  how long the browser has to send its summary request (default: 60000)
+ *   ANTHROPIC_API_KEY  this server's own Anthropic API key (optional); with it the admin's notes can be summarised, and each summary is kept as a file in NOTES_DATA/summaries
+ *   NOTES_SUMMARY_MODEL  the model that makes summaries (default: claude-sonnet-5-5)
+ *   NOTES_SUMMARY_TIMEOUT_MS  how long to wait for the AI provider (default: 90000)
+ *   NOTES_SUMMARY_UPLOAD_TIMEOUT_MS  how long the browser has to send its summary request (default: 60000)
  *   NOTES_PICTURE_LIMIT_BYTES     one account's pictures (default: 1 GiB)
  */
 import http from 'node:http'
-import https from 'node:https'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -40,6 +39,7 @@ import { tidalClient, refusalOf } from './tidal-client.mjs'
 import { openAccounts } from './accounts.mjs'
 import { startDeletedSweep } from './deleted.mjs'
 import { startTidalRounds } from './tidal-sync.mjs'
+import { summaryAi, readSummaryRequest, SummaryError } from './summary-ai.mjs'
 import { openFlowKey, flowCookie, authStart, authCallback, sessionOf, sessionToken, sessionCookie, SESSION_COOKIE } from './auth.mjs'
 
 // A start that cannot work until someone changes something exits with 78 (EX_CONFIG), and the service file tells
@@ -57,7 +57,6 @@ const DIST = config.distDir
 const DATA = config.dataDir
 const PORT = config.port
 const HOST = config.host
-const FLASHCARDS_URL = config.flashcardsUrl
 const SUMMARY_TIMEOUT = config.summaryTimeoutMs
 const SUMMARY_UPLOAD_TIMEOUT = config.summaryUploadTimeoutMs
 
@@ -67,8 +66,6 @@ const MAX_ASSET = 64 * 1024 * 1024
 const ASSET_ID = /^[a-f0-9]{40}$/
 // A summary request carries the note's text and up to 20 page pictures as base64.
 const MAX_SUMMARY = 10 * 1024 * 1024
-// A summary is a few pages of text; anything bigger from GetFlashed is not one.
-const MAX_SUMMARY_REPLY = 1024 * 1024
 // The app only ever loads its own scripts. Notes may contain pasted pictures
 // from other sites, so images are allowed from anywhere.
 const CONTENT_SECURITY_POLICY = [
@@ -126,37 +123,9 @@ try {
 const keyOf = (kind, id) => `${kind}:${id}`
 
 let summaryBusy = false
-
-/**
- * Sends JSON bytes to GetFlashed and returns { status, text }. This is node:http rather than fetch
- * because fetch copies a Buffer body (about 75 MB more at the peak for a 10 MB request).
- */
-function postBytes(url, body, signal) {
-  return new Promise((resolve, reject) => {
-    const client = new URL(url).protocol === 'https:' ? https : http
-    const call = client.request(
-      url,
-      { method: 'POST', headers: { Authorization: `Bearer ${config.summaryKey}`, 'Content-Type': 'application/json', 'Content-Length': body.length }, signal },
-      (reply) => {
-        const parts = []
-        let size = 0
-        reply.on('data', (part) => {
-          size += part.length
-          if (size > MAX_SUMMARY_REPLY) {
-            reject(Object.assign(new Error('Reply too large'), { tooLarge: true }))
-            call.destroy()
-            return
-          }
-          parts.push(part)
-        })
-        reply.on('end', () => resolve({ status: reply.statusCode, text: Buffer.concat(parts).toString('utf8') }))
-        reply.on('error', reject)
-      },
-    )
-    call.on('error', reject)
-    call.end(body)
-  })
-}
+// Summaries are made here, with this server's own key (summary-ai.mjs). 30 an hour reach the provider at most.
+const ai = summaryAi({ apiKey: config.anthropicKey, model: config.summaryModel, baseUrl: config.anthropicUrl })
+const summaryLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 30 })
 
 const NOTE_ID_MAX = 200
 const COUNT = /^\d{1,9}$/
@@ -192,13 +161,12 @@ async function readSummary(store, req, res) {
 }
 
 /**
- * Asks GetFlashed to summarise a note and keeps the result in its own file (see store.summaryFile). The body
- * is not parsed here (GetFlashed checks it): the same bytes are read once and sent on, so a 10 MB
- * request costs about one extra copy. Only the reply is parsed. Nothing from the request or the
- * reply is ever logged. A failed request writes nothing, so an older summary survives.
+ * Makes a summary of a note with the AI provider (see summary-ai.mjs) and keeps the result in its own file (see
+ * store.summaryFile). Nothing from the request or the reply is ever logged, and the key never leaves this server
+ * except to the provider. A failed request writes nothing, so an older summary survives.
  */
 async function summary(store, req, res) {
-  if (!FLASHCARDS_URL || !config.summaryKey) return send(res, 404, { error: "Summaries aren't set up on this server." })
+  if (!ai.enabled) return send(res, 404, { error: "Summaries aren't set up on this server." })
   // Checked before the body is read, so a bad request never has its body buffered.
   const about = summaryQuery(new URL(req.url ?? '/', 'http://notes').searchParams)
   if (!about) return send(res, 400, { error: 'Bad request.' })
@@ -211,7 +179,7 @@ async function summary(store, req, res) {
   // A browser that stalls partway through its upload must not hold the only slot. Destroying the
   // request with an error makes readBytes fail, and the finally below frees the slot.
   const uploadTimer = setTimeout(() => req.destroy(Object.assign(new Error('Upload too slow'), { status: 408 })), SUMMARY_UPLOAD_TIMEOUT)
-  // If the browser goes away before the answer is sent, stop waiting on GetFlashed too.
+  // If the browser goes away before the answer is sent, stop waiting on the provider too.
   res.on('close', () => {
     if (!res.writableFinished) controller.abort()
   })
@@ -224,34 +192,34 @@ async function summary(store, req, res) {
     if (Number(req.headers['content-length']) > MAX_SUMMARY) {
       return send(res, 413, { error: 'That note is too big to summarise.' })
     }
-    const body = await readBytes(req, MAX_SUMMARY)
+    let note
+    try {
+      note = readSummaryRequest(await readBytes(req, MAX_SUMMARY))
+    } catch (err) {
+      if (err instanceof SummaryError) return send(res, err.status, { error: err.message })
+      throw err
+    }
     clearTimeout(uploadTimer)
-    // The clock starts once the upload is in, so a slow connection doesn't eat into GetFlashed's time.
+    // Only a request that will reach the provider counts.
+    if (!summaryLimit.take('summary', Date.now())) {
+      return send(res, 429, { error: 'The limit of 30 summaries an hour has been reached. Try again later.' })
+    }
+    // The clock starts once the upload is in, so a slow connection doesn't eat into the provider's time.
     timer = setTimeout(() => {
       timedOut = true
       controller.abort()
     }, SUMMARY_TIMEOUT)
-    let reply
+    let text
     try {
-      reply = await postBytes(`${FLASHCARDS_URL}/internal/ai/summary`, body, controller.signal)
+      text = await ai.summarise(note, controller.signal)
     } catch (err) {
       if (res.destroyed) return
-      if (err?.tooLarge) return send(res, 502, { error: 'GetFlashed sent a reply this server could not read.' })
-      if (timedOut) return send(res, 504, { error: 'GetFlashed took too long to make the summary. Try again, or with fewer pages.' })
-      return send(res, 502, { error: "GetFlashed can't be reached right now." })
+      if (timedOut) return send(res, 504, { error: 'The AI provider took too long to make the summary. Try again, or with fewer pages.' })
+      if (err instanceof SummaryError) return send(res, err.status, { error: err.message })
+      throw err
+    } finally {
+      note = null
     }
-    // GetFlashed answers 401 only when the key this server sends is wrong. Passed on as 401, the
-    // app would read it as the browser being signed out, so it goes as a bad gateway instead.
-    if (reply.status === 401) return send(res, 502, { error: "GetFlashed refused this server's key." })
-    let parsed
-    try {
-      parsed = JSON.parse(reply.text)
-    } catch {
-      return send(res, 502, { error: 'GetFlashed sent a reply this server could not read.' })
-    }
-    if (reply.status !== 200) return send(res, reply.status, reply.text)
-    const text = typeof parsed?.text === 'string' ? parsed.text.trim() : ''
-    if (!text) return send(res, 502, { error: 'The summary came back empty. Try again.' })
     const stored = { noteId: about.noteId, text, textHash: about.textHash, at: Date.now(), read: about.read, total: about.total }
     // A note deleted while its summary was being made must not leave a file behind.
     const deleted = () => store.index.get(keyOf('note', about.noteId))?.deleted === true
@@ -264,6 +232,9 @@ async function summary(store, req, res) {
     clearTimeout(uploadTimer)
     clearTimeout(timer)
     summaryBusy = false
+    // A request this size leaves a lot of garbage, and Node frees big buffers late. Collecting now keeps the
+    // container's memory down. Only works when started with --expose-gc.
+    setImmediate(() => globalThis.gc?.())
   }
 }
 
@@ -495,7 +466,7 @@ async function api(req, res, route) {
   if (claimed !== undefined && claimed !== who.accountId) return send(res, 409, { error: 'account_changed' })
   if (entry.status === 'pending') return send(res, 403, { error: 'Your account is waiting for approval.' })
   if (entry.status !== 'approved') return send(res, 401, { error: 'Sign in first.' })
-  // Summaries are made with the admin's GetFlashed key, so they are his alone.
+  // Summaries are made with this server's own AI key, so they are the admin's alone.
   const admin = accounts.isAdmin(who.accountId)
   if (route === '/summary' && !admin) return send(res, 403, { error: 'Summaries are only on the admin account.' })
 

@@ -194,9 +194,9 @@ describe('SummaryPanel', () => {
     expect(text()).toContain('The old one.')
     await press('Refresh')
     await settle()
-    await act(async () => server.posts[0].release(json(502, { error: 'GetFlashed can’t be reached right now.' })))
+    await act(async () => server.posts[0].release(json(502, { error: 'Could not reach the AI provider. Try again.' })))
     await settle()
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('GetFlashed can’t be reached')
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Could not reach the AI provider')
     expect(text()).toContain('The old one.')
     await render('b')
     await settle()
@@ -265,7 +265,7 @@ describe('SummaryPanel', () => {
   })
 
   /** Runs a summary for the open note and has the server refuse it. */
-  async function fail(message = 'GetFlashed can’t be reached right now.') {
+  async function fail(message = 'Could not reach the AI provider. Try again.') {
     await press('Summarise')
     await settle()
     await act(async () => server.posts[server.posts.length - 1].release(json(502, { error: message })))
@@ -280,17 +280,17 @@ describe('SummaryPanel', () => {
     await settle()
     await render('b')
     await settle()
-    await act(async () => server.posts[0].release(json(502, { error: 'GetFlashed can’t be reached right now.' })))
+    await act(async () => server.posts[0].release(json(502, { error: 'Could not reach the AI provider. Try again.' })))
     await settle()
     expect(alertText()).toBeNull() // not note b's
     await render('a')
     await settle()
-    expect(alertText()).toContain('GetFlashed can’t be reached')
+    expect(alertText()).toContain('Could not reach the AI provider')
     // Neither a read, nor leaving again, nor a rebuilt view clears it.
     await render('b')
     await render('a')
     await settle()
-    expect(alertText()).toContain('GetFlashed can’t be reached')
+    expect(alertText()).toContain('Could not reach the AI provider')
   })
 
   test('a failure that ends while the panel is closed is there when it opens', async () => {
@@ -299,21 +299,21 @@ describe('SummaryPanel', () => {
     await press('Summarise')
     await settle()
     await render('a', 0, false)
-    await act(async () => server.posts[0].release(json(502, { error: 'GetFlashed can’t be reached right now.' })))
+    await act(async () => server.posts[0].release(json(502, { error: 'Could not reach the AI provider. Try again.' })))
     await settle()
     await render('a', 0, true)
     await settle()
-    expect(alertText()).toContain('GetFlashed can’t be reached')
+    expect(alertText()).toContain('Could not reach the AI provider')
   })
 
   test('a failure survives the note view being rebuilt by a change from another device', async () => {
     await render('a')
     await settle()
     await fail()
-    expect(alertText()).toContain('GetFlashed can’t be reached')
+    expect(alertText()).toContain('Could not reach the AI provider')
     await render('a', 1)
     await settle()
-    expect(alertText()).toContain('GetFlashed can’t be reached')
+    expect(alertText()).toContain('Could not reach the AI provider')
   })
 
   test('dismissing a failure clears it, and it stays cleared', async () => {
@@ -429,7 +429,7 @@ describe('SummaryPanel', () => {
     await settle()
     await press('Refresh')
     await settle()
-    await act(async () => server.posts[0].release(json(502, { error: 'GetFlashed can’t be reached right now.' })))
+    await act(async () => server.posts[0].release(json(502, { error: 'Could not reach the AI provider. Try again.' })))
     await settle()
     const aside = host.querySelector('aside')!
     const alert = aside.querySelector('[role="alert"]')!

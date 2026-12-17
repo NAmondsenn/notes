@@ -4,7 +4,7 @@ A clean, free word processor for organised notes. It runs in any modern browser,
 
 ## What it does
 
-- **Folders and notes** in a sidebar, with folders inside folders, search across everything (showing where each note is) and a Trash you can restore from. On a computer, drag a note or a subfolder onto a folder; on a phone use the ••• menu and *Move to folder…*. When Notes is linked to Tidal (see *Linking Tidal and GetFlashed*), each top-level folder also has a *Flashcards* row that opens its deck.
+- **Folders and notes** in a sidebar, with folders inside folders, search across everything (showing where each note is) and a Trash you can restore from. On a computer, drag a note or a subfolder onto a folder; on a phone use the ••• menu and *Move to folder…*. When Notes is linked to Tidal (see *Settings: Tidal and summaries*), each top-level folder also has a *Flashcards* row that opens its deck.
 - **Pins and tags**: pin a note to the top of the sidebar; add tags under a note's title and find notes by tag from the sidebar or by searching `#tag`.
 - **Quick switcher**: ⌘O / Ctrl+O jumps to any note by typing part of its name, or starts a new one with that name.
 - **Templates**: the arrow beside *New note* offers lecture notes, Cornell notes, a revision sheet, an essay plan, a lab report and more. Any note can be saved as a template of your own (they live in a folder called *Templates*).
@@ -13,7 +13,7 @@ A clean, free word processor for organised notes. It runs in any modern browser,
 - **Word count** in the top bar. Highlight some text and it shows how many of the note's words are highlighted, as Word does ("12 of 340 words").
 - **Pages view**: the button in the top bar lays the note out as real A4 pages with Word's margins, with gaps between them and a *Page 2 of 5* readout. It is remembered on each device. A note with handwriting or free pictures is shown read-only while the view is on (see below).
 - **Key facts**: select a key term, a fact or a picture and press the bookmark button on the toolbar (⇧⌘K / Ctrl+Shift+K). It is underlined in the accent colour, a dot marks it in the margin, and a strip by the scroll bar shows where every key fact in the note is. Each subject has a *Key facts* page at the top of its folder in the sidebar, listing the key facts from all its notes and subfolders in the order the notes were written; choose one to jump to it in its note. Press the button again (or with the caret anywhere in a fact) to unmark it.
-- **AI summary** of a note, when linked to GetFlashed: a short, accurate summary that also reads the pictures and handwriting in the note. It uses the Anthropic API key saved in GetFlashed's Settings, and each summary is kept on the server apart from the note, marked *Out of date* once the text changes. Only the admin account has summaries (the Summary button shows for nobody else).
+- **AI summary** of a note, when the server has an Anthropic API key: a short, accurate summary that also reads the pictures and handwriting in the note. The server makes it itself with its own key (`ANTHROPIC_API_KEY`), and each summary is kept on the server apart from the note, marked *Out of date* once the text changes. Only the admin account has summaries (the Summary button shows for nobody else).
 - **Equations**: type `$x^2$`, or use Insert → Equation. Formulas are written in LaTeX, with buttons for common symbols.
 - **PDFs and slides**: Insert → PDF or slides (or drop a PDF on the page) puts each page into the note as a picture with a line under it, ready to be written on with the pen or typed beside. PowerPoint files need saving as PDF first.
 - **Paper**: plain, lined, squared or dotted, from a note's ••• menu.
@@ -29,7 +29,7 @@ A clean, free word processor for organised notes. It runs in any modern browser,
 - **Autosave** on the device, plus a one-file backup of all notes that can be restored on any device.
 - **Accounts**: you sign in through Tidal (see *Sync between devices*), and each account has its own notes, kept apart from everyone else's, on the server and in the browser.
 - **Sync** between your devices through a small server you run yourself.
-- **Study timer**, when linked to Tidal: a small pill in the bottom-right corner starts, pauses and ends Tidal's timer for the open note's subject (its top-level folder). After steady work with the timer off, a *Studying?* card offers to start it. Top-level folders and Tidal's subjects are kept in step. See *Linking Tidal and GetFlashed*.
+- **Study timer**, when linked to Tidal: a small pill in the bottom-right corner starts, pauses and ends Tidal's timer for the open note's subject (its top-level folder). After steady work with the timer off, a *Studying?* card offers to start it. Top-level folders and Tidal's subjects are kept in step. See *Settings: Tidal and summaries*.
 - **Light and dark** appearance.
 
 ### How handwriting and free pictures behave
@@ -129,7 +129,7 @@ useradd --system --home /var/lib/notes --create-home --shell /usr/sbin/nologin n
 mkdir -p /opt/notes && tar -xzf /root/notes-server.tgz -C /opt/notes --no-same-owner
 ```
 
-Make `/etc/notes.env`, readable by root only, with the settings from *Linking Tidal and GetFlashed* below: at least `TIDAL_URL`, `TIDAL_PUBLIC_URL`, `TIDAL_APP_KEY` and `TIDAL_ADMIN_ACCOUNT_ID` (and `SUMMARY_KEY` for summaries). Tidal must already know Notes: its own `TIDAL_NOTES_URL` and `TIDAL_NOTES_KEY` are the other half.
+Make `/etc/notes.env`, readable by root only, with the settings from *Settings: Tidal and summaries* below: at least `TIDAL_URL`, `TIDAL_PUBLIC_URL`, `TIDAL_APP_KEY` and `TIDAL_ADMIN_ACCOUNT_ID` (and `ANTHROPIC_API_KEY` for summaries). Tidal must already know Notes: its own `TIDAL_NOTES_URL` and `TIDAL_NOTES_KEY` are the other half.
 
 ```bash
 install -m 600 /dev/null /etc/notes.env && nano /etc/notes.env
@@ -165,9 +165,9 @@ The sidebar shows the sync state. Settings shows who is signed in, a link to you
 
 **A sign-out you didn't ask for** (Tidal ended your access, the session ran out, or someone signed in as another account in the same browser) keeps this device's copy when it holds unsent changes, and says so in the sidebar's Tidal section: "You were signed out. N changes on this device haven't reached the server yet; sign in again as <name> to send them." They are sent the next time that same account signs in on the device. Another account that signs in meanwhile gets its own copy and never opens it. With nothing unsent, the copy is deleted as at a normal sign-out.
 
-### Linking Tidal and GetFlashed
+### Settings: Tidal and summaries
 
-Notes signs in through Tidal, so the Tidal settings are required; GetFlashed (flashcards) is optional. All of them are lines in `/etc/notes.env`. Restart Notes after changing them:
+Notes signs in through Tidal, so the Tidal settings are required; summaries are optional. Notes depends on no other app: it talks only to Tidal, and to the Anthropic API for summaries. All of the settings are lines in `/etc/notes.env`. Restart Notes after changing them:
 
 ```bash
 systemctl restart notes
@@ -179,25 +179,25 @@ systemctl restart notes
 | `TIDAL_PUBLIC_URL` | Tidal's public address, where the browser is sent to sign in, for example `https://tidal.amondsen.uk`. |
 | `TIDAL_APP_KEY` | The key Tidal gave Notes (Tidal's `TIDAL_NOTES_KEY`), at least 32 characters. |
 | `TIDAL_ADMIN_ACCOUNT_ID` | The admin's Tidal account id, a lowercase UUID. Required: the server refuses to start without it. The admin has no picture limit, has summaries, and is the account whose old notes are copied in (see below). |
-| `SUMMARY_KEY` | At least 32 characters, shared with GetFlashed only, for its `/internal/ai/summary`. |
-| `FLASHCARDS_URL` | GetFlashed's address as this server reaches it, for example `http://127.0.0.1:3005`. |
-| `FLASHCARDS_TIMEOUT_MS` | How long to wait for GetFlashed to make a summary. Default `100000` (100 seconds), a little over GetFlashed's own 90. |
-| `FLASHCARDS_UPLOAD_TIMEOUT_MS` | How long the browser has to send its summary request. Default `60000` (60 seconds). |
+| `ANTHROPIC_API_KEY` | This server's own Anthropic API key, for AI summaries. Without it summaries are off. It is used only in the server's calls to the Anthropic API: it never reaches the browser or the log. |
+| `NOTES_SUMMARY_MODEL` | The model that makes summaries. Default `claude-sonnet-5-5`, which reads pictures and handwriting well. |
+| `NOTES_SUMMARY_TIMEOUT_MS` | How long to wait for the Anthropic API to make a summary. Default `90000` (90 seconds). |
+| `NOTES_SUMMARY_UPLOAD_TIMEOUT_MS` | How long the browser has to send its summary request. Default `60000` (60 seconds). |
 | `NOTES_PICTURE_LIMIT_BYTES` | How many bytes of pictures one account may keep. Default `1073741824` (1 GB); the admin has no limit. Over it, a new picture is refused with a message and text still saves. |
 
 `NOTES_PASSWORD` and `TIDAL_SYNC_KEY` are gone: Notes no longer has a shared password, and talks to Tidal with its own key. Delete both lines if an old `/etc/notes.env` still has them (the server ignores them and says so in the log).
 
 A setting that is wrong stops the server at start with one line in `journalctl -u notes` and exit status 78, which the unit does not retry. The same goes for an old-notes copy that did not match (below) and for sign-in data that can't be opened.
 
-Leave `FLASHCARDS_URL` or `SUMMARY_KEY` out and summaries are simply off, with no error: `/api/summary` answers 404. Without `TIDAL_URL` or `TIDAL_APP_KEY`, nobody can sign in.
+Leave `ANTHROPIC_API_KEY` out and summaries are simply off, with no error: `/api/summary` answers 404 and everything else works. To add the key later, put the line in `/etc/notes.env` (keeping its owner and mode) and restart Notes. Without `TIDAL_URL` or `TIDAL_APP_KEY`, nobody can sign in.
 
 What the links give you:
 
 - **Folders are subjects.** Each top-level folder is a subject in Tidal. For each account, about every 15 seconds (sooner after a change here), the server sends Tidal that account's folders and makes the changes Tidal asks for, so the lists stay in step: a subject made in Tidal appears here as a new folder, a folder made here becomes a subject, and a rename or a new colour on either side reaches the other. Deleting a subject in Tidal removes its folder and subfolders here, and the notes in them go to the Trash. Subfolders never become subjects, and nor does a top-level folder called *Templates*.
 - **The Tidal pill** sits in the bottom-right corner while a note is open whose top-level folder is a subject, or while a timer is running. *Start Tidal* times that subject. While it runs the pill shows the time and the subject, with buttons to pause or resume, end the session, and switch to this note's subject; a session on another subject is ended first, so switching loses no time. Opening the pill shows today's study time against the daily goal, the latest sessions, and an *Open Tidal* link when Tidal has a public address. Typing, clicking or scrolling in Notes tells Tidal you are here, so its auto-pause does not stop a session you are working in. The pill talks to the server's `GET` and `POST /api/tidal`, which pass the request on to Tidal with Notes' app key and the signed-in account's grant.
 - **The *Studying?* card.** When the timer isn't running, steady typing, clicking, scrolling or touching in a note makes a small card offer to start the timer for the note's subject, to resume a session you paused by hand, or to pick a subject. *Not now* stops it asking for 30 minutes. It never takes the keyboard focus, and it is switched on and off, and timed, in Tidal's Settings (*Study Question*).
-- **The Flashcards row.** Each top-level folder gets a row that opens its deck in GetFlashed. It needs Tidal's `FLASHCARDS_PUBLIC_URL` as well as GetFlashed's own link to Tidal.
-- **Summaries.** `POST /api/summary` passes a note's summary request to GetFlashed (its `/internal/ai/summary`) with `SUMMARY_KEY` and returns the answer. Only the admin account may ask. The server takes one at a time (a second request gets 429), at most 10 MB, and never logs the note or the reply. It waits up to `FLASHCARDS_TIMEOUT_MS` for GetFlashed.
+- **The Flashcards row.** Each top-level folder gets a row that opens its deck in the flashcards app, at the address and deck Tidal reports for that subject. Notes only shows the link Tidal gives it; when Tidal gives none, there is no row.
+- **Summaries.** `POST /api/summary` checks a note's summary request (its text, title and up to 20 PNG or JPEG pictures of at most 5 MB each), sends it to the Anthropic Messages API with `ANTHROPIC_API_KEY`, and keeps and returns the answer. Only the admin account may ask. The server takes one at a time (a second request gets 429), at most 10 MB, and at most 30 an hour reach the API. It never logs the note, the reply or the key. It waits up to `NOTES_SUMMARY_TIMEOUT_MS` for the API; a summary that was refused or cut off is never kept.
 
 ### Looking after it
 
@@ -205,7 +205,7 @@ What the links give you:
 - **Update the app**: run `npm run bundle` again, copy the new bundle in, then `rm -rf /opt/notes/dist /opt/notes/server && tar -xzf /root/notes-server.tgz -C /opt/notes --no-same-owner && systemctl restart notes`. Notes are not touched.
   The bundle's `deploy` folder lands in `/opt/notes/deploy`; nothing reinstalls the unit from there, so if it changed, copy it again from step 2 (and run `systemctl daemon-reload`).
 - **Update from CT 109**: on the home server the update path is `./deploy.sh notes` in the private `study-bench` repo. It builds the app, backs up `/opt/notes`, copies `dist`, `server` and `deploy` across, checks them, and prints the restart and rollback commands. It never restarts Notes itself. `./deploy.sh notes --dry-run` lists what it would copy and changes nothing.
-- **Installing the drop-in** (the accounts version on a unit that still runs `/usr/bin/node`): `deploy/notes-accounts.conf` makes the unit run Node 24 from `/opt/node24` and stops systemd retrying a start that needs a person (exit 78). As root on the container, with Notes stopped: `install -d /etc/systemd/system/notes.service.d && install -m 644 /opt/notes/deploy/notes-accounts.conf /etc/systemd/system/notes.service.d/accounts.conf && systemctl daemon-reload && systemctl start notes`. To undo it, delete that one file and run `systemctl daemon-reload`. Check with `systemctl cat notes`, which shows the drop-in under the unit.
+- **Installing the drop-in** (the accounts version on a unit that still runs `/usr/bin/node`): `deploy/notes-accounts.conf` makes the unit run Node 24 from `/opt/node24` (with `--expose-gc`, so memory goes back straight after each AI summary) and stops systemd retrying a start that needs a person (exit 78). As root on the container, with Notes stopped: `install -d /etc/systemd/system/notes.service.d && install -m 644 /opt/notes/deploy/notes-accounts.conf /etc/systemd/system/notes.service.d/accounts.conf && systemctl daemon-reload && systemctl start notes`. To undo it, delete that one file and run `systemctl daemon-reload`. Check with `systemctl cat notes`, which shows the drop-in under the unit.
 - **Storage**: Settings shows how much of the notes disk is used. To add more, grow the
   disk from the Proxmox host — for example another 5 GB:
   `pct resize <id> mp0 +5G` (this grows the filesystem too; no restart needed).

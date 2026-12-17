@@ -73,14 +73,14 @@ describe('summaryRuns', () => {
   test('a failure is kept for its note until a new run for that note starts', async () => {
     const a = held()
     runs.startRun('a', 'Go', a.job)
-    a.fail(new runs.RunFailure('GetFlashed is down.'))
+    a.fail(new runs.RunFailure('The AI provider is down.'))
     await settle()
-    expect(runs.getRunState().failed).toEqual({ a: 'GetFlashed is down.' })
+    expect(runs.getRunState().failed).toEqual({ a: 'The AI provider is down.' })
     expect(runs.getRunState().active).toBeNull()
     // Another note's run doesn't touch it; a new run for the same note does.
     const b = held()
     runs.startRun('b', 'Go', b.job)
-    expect(runs.getRunState().failed).toEqual({ a: 'GetFlashed is down.' })
+    expect(runs.getRunState().failed).toEqual({ a: 'The AI provider is down.' })
     b.finish()
     await settle()
     runs.startRun('a', 'Go', held().job)
