@@ -1,8 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#2f5bd7"/>
-  <path d="M166 112 H306 L372 178 V384 A16 16 0 0 1 356 400 H166 A16 16 0 0 1 150 384 V128 A16 16 0 0 1 166 112 Z" fill="#ffffff"/>
-  <path d="M306 112 V178 H372 Z" fill="#c9d6f6"/>
-  <rect x="186" y="236" width="150" height="20" rx="10" fill="#c9d6f6"/>
-  <rect x="186" y="286" width="150" height="20" rx="10" fill="#c9d6f6"/>
-  <rect x="186" y="336" width="96" height="20" rx="10" fill="#c9d6f6"/>
+  <rect width="512" height="512" rx="112" fill="#e8590c"/>
+  <path d="M162 106 H300 L372 178 V384 A22 22 0 0 1 350 406 H162 A22 22 0 0 1 140 384 V128 A22 22 0 0 1 162 106 Z" fill="#ffffff"/>
+  <path d="M300 106 V158 A20 20 0 0 0 320 178 H372 Z" fill="#ffc8a6"/>
+  <rect x="176" y="214" width="112" height="28" rx="14" fill="#e8590c"/>
+  <rect x="176" y="266" width="160" height="20" rx="10" fill="#ffc8a6"/>
+  <rect x="176" y="308" width="160" height="20" rx="10" fill="#ffc8a6"/>
+  <rect x="176" y="350" width="104" height="20" rx="10" fill="#ffc8a6"/>
 </svg>
