@@ -189,6 +189,11 @@ test('readConfig reads the settings, trims the slashes and keeps the defaults', 
   assert.equal(config.anthropicUrl, 'https://api.anthropic.com')
   assert.equal(config.summaryTimeoutMs, 90_000)
   assert.equal(config.summaryUploadTimeoutMs, 60_000)
+  assert.equal(readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, ANTHROPIC_API_KEY: '  sk-ant-test-key\n' }).anthropicKey, 'sk-ant-test-key', 'trimmed')
+  assert.equal(readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, ANTHROPIC_API_KEY: '   ' }).anthropicKey, '', 'blank: summaries off')
+  for (const bad of ['sk-ant-SECRET part', 'sk-ant-SECRET\tpart', 'sk-ant-SECRET\npart', 'sk-ant-SECRET\u0000part', 'sk-ant-SECRET\u007fpart']) {
+    assert.throws(() => readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, ANTHROPIC_API_KEY: bad }), (err) => /ANTHROPIC_API_KEY/.test(err.message) && !err.message.includes('SECRET'))
+  }
   const summaries = readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, NOTES_SUMMARY_MODEL: 'claude-test', ANTHROPIC_API_URL: 'http://127.0.0.1:9/' })
   assert.equal(summaries.anthropicKey, '', 'no key: summaries are off')
   assert.equal(summaries.summaryModel, 'claude-test')
@@ -280,6 +285,14 @@ test('a copy that fails for another reason says so in one line, leaves the origi
   assert.equal(lines.length, 1, 'no stack trace')
   assert.match(lines[0], /could not be copied \(EACCES\)\. The originals were not touched/)
   assert.equal(fs.existsSync(path.join(dir, 'accounts')), false)
+})
+
+test('an AI key with a space inside stops the start with 78, naming the setting and never the value', async () => {
+  const dir = tempFolder()
+  const run = startNotesRaw({ ...startOptions(dir, { PORT: String(await freePort()) }), ANTHROPIC_API_KEY: 'sk-ant-KEYVALUE broken' })
+  assert.equal(await exitOf(run), 78)
+  assert.match(run.output(), /ANTHROPIC_API_KEY must not contain spaces or control characters/)
+  assert.ok(!run.output().includes('KEYVALUE'))
 })
 
 test('a missing admin id exits 78 too, and the service file does not restart on 78', async () => {

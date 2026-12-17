@@ -179,8 +179,8 @@ systemctl restart notes
 | `TIDAL_PUBLIC_URL` | Tidal's public address, where the browser is sent to sign in, for example `https://tidal.amondsen.uk`. |
 | `TIDAL_APP_KEY` | The key Tidal gave Notes (Tidal's `TIDAL_NOTES_KEY`), at least 32 characters. |
 | `TIDAL_ADMIN_ACCOUNT_ID` | The admin's Tidal account id, a lowercase UUID. Required: the server refuses to start without it. The admin has no picture limit, has summaries, and is the account whose old notes are copied in (see below). |
-| `ANTHROPIC_API_KEY` | This server's own Anthropic API key, for AI summaries. Without it summaries are off. It is used only in the server's calls to the Anthropic API: it never reaches the browser or the log. |
-| `NOTES_SUMMARY_MODEL` | The model that makes summaries. Default `claude-sonnet-5-5`, which reads pictures and handwriting well. |
+| `ANTHROPIC_API_KEY` | This server's own Anthropic API key, for AI summaries. Without it summaries are off. Spaces around it are trimmed; one with a space or control character inside stops the server at start (exit 78). It is used only in the server's calls to the Anthropic API: it never reaches the browser or the log. |
+| `NOTES_SUMMARY_MODEL` | The model that makes summaries. Default `claude-sonnet-5-5`, which reads pictures and handwriting well. Another model must take pictures and the `effort` setting (the default does). |
 | `NOTES_SUMMARY_TIMEOUT_MS` | How long to wait for the Anthropic API to make a summary. Default `90000` (90 seconds). |
 | `NOTES_SUMMARY_UPLOAD_TIMEOUT_MS` | How long the browser has to send its summary request. Default `60000` (60 seconds). |
 | `NOTES_PICTURE_LIMIT_BYTES` | How many bytes of pictures one account may keep. Default `1073741824` (1 GB); the admin has no limit. Over it, a new picture is refused with a message and text still saves. |
