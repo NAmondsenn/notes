@@ -24,11 +24,10 @@ export function TidalSection({ boot }: { boot: FrontBoot }) {
 
   return (
     <section className="demo-card" aria-labelledby="demo-card-title">
-      <h3 id="demo-card-title">Keep your own notes</h3>
+      <h3 id="demo-card-title">Keep your notes</h3>
       {!pending && (
         <p className="demo-intro">
-          Write and organise your notes on any device, with folders, key facts and drawing. New accounts are approved by
-          hand.
+          Write and organise your notes on any device, with folders, key facts and drawing. New sign-ups require approval.
         </p>
       )}
       {boot.notice && (
@@ -42,7 +41,7 @@ export function TidalSection({ boot }: { boot: FrontBoot }) {
         </p>
       ))}
       {pending ? <WaitingCard name={pending.displayName} /> : <SignInCard google={google} />}
-      <p className="demo-fine">Uses your Tidal account. Nothing here is saved.</p>
+      <p className="demo-fine">This preview doesn&apos;t save changes.</p>
     </section>
   )
 }

@@ -51,9 +51,9 @@ afterEach(async () => {
 describe('the Tidal section in the sidebar', () => {
   test('it is a card in the shape of Tidal\'s own, with the heading and line worded for Notes', async () => {
     await show(out)
-    expect(container.querySelector('section.demo-card h3')?.textContent).toBe('Keep your own notes')
+    expect(container.querySelector('section.demo-card h3')?.textContent).toBe('Keep your notes')
     expect(container.querySelector('.demo-intro')?.textContent).toBe(
-      'Write and organise your notes on any device, with folders, key facts and drawing. New accounts are approved by hand.',
+      'Write and organise your notes on any device, with folders, key facts and drawing. New sign-ups require approval.',
     )
     const primary = container.querySelector('a.is-primary')
     expect(primary?.textContent).toBe('Sign in with Tidal')
@@ -61,7 +61,7 @@ describe('the Tidal section in the sidebar', () => {
     expect(container.querySelector('.demo-switch')?.textContent).toBe('New here? Create an account')
     expect(container.querySelector('.demo-switch a')?.textContent).toBe('Create an account')
     expect(container.querySelector('.demo-switch a')?.getAttribute('href')).toBe('auth/start?via=signup')
-    expect(container.querySelector('.demo-fine')?.textContent).toBe('Uses your Tidal account. Nothing here is saved.')
+    expect(container.querySelector('.demo-fine')?.textContent).toBe("This preview doesn't save changes.")
   })
 
   test('there are no username or password boxes, only links', async () => {
@@ -127,13 +127,13 @@ describe('the Tidal section in the sidebar', () => {
 describe('the waiting card', () => {
   test("a waiting account sees the heading and Tidal's own wording instead of the buttons, and the fine print", async () => {
     await show(waiting('Sam'))
-    expect(container.querySelector('.demo-card h3')?.textContent).toBe('Keep your own notes')
+    expect(container.querySelector('.demo-card h3')?.textContent).toBe('Keep your notes')
     expect(text()).toContain(
       'Thanks for signing up, Sam. New sign-ups require admin approval. You will be signed in automatically once your account has been approved. In the meantime, you can view the live preview.',
     )
     expect(text()).not.toContain('Sign in with Tidal')
     expect(hrefs().length).toBe(0)
-    expect(text()).toContain('Uses your Tidal account. Nothing here is saved.')
+    expect(text()).toContain("This preview doesn't save changes.")
     expect(text()).not.toContain('New here?')
     expect(fetchAuthOptions).not.toHaveBeenCalled()
   })
