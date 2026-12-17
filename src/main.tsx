@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import { AccountContext, boot } from './lib/account'
 import { ErrorBoundary } from './components/ErrorBoundary'
-import { Front } from './components/Front'
+import { startDemo } from './lib/demo'
 import './fonts.css'
 import './styles.css'
 import { recoverPages } from './editor/pagesRecovery'
@@ -37,10 +37,13 @@ async function start() {
   const b = await boot(location.search)
   const root = createRoot(document.getElementById('root')!)
   if (b.kind === 'front') {
-    // No error boundary: its "your notes are saved on this device" would be untrue for a visitor.
+    // Signed out, or waiting: the real app on a database that lasts this page load only (see lib/demo.ts).
+    await startDemo()
     root.render(
       <StrictMode>
-        <Front boot={b} />
+        <ErrorBoundary demo>
+          <App demo={b} />
+        </ErrorBoundary>
       </StrictMode>,
     )
     return

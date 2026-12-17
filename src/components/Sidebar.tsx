@@ -32,7 +32,7 @@ import {
   X,
 } from 'lucide-react'
 import { ACCENTS } from '../lib/accent'
-import type { Account } from '../lib/account'
+import type { Account, FrontBoot } from '../lib/account'
 import { useFolderDrag } from '../lib/folderDrag'
 import { folderPathLabel, folderTree, type FolderNode } from '../lib/folders'
 import type { Library } from '../lib/library'
@@ -43,14 +43,17 @@ import { flashcardsHref, useTidal } from '../lib/tidal'
 import type { NoteMeta, Notebook, SortMode, ThemeMode } from '../lib/types'
 import { cx, shortDate } from '../lib/util'
 import { ColorPanel } from './ColorPanel'
+import { TidalSection } from './DemoSignIn'
 import { FolderRow, type FolderContext } from './FolderRow'
 import { Dropdown, MenuDivider, MenuItem, MenuLabel, MoreButton } from './Popover'
 
 export interface SidebarProps {
   lib: Library
-  /** Who is signed in, and where their Tidal account page is (when the server has said). */
-  account: Account
+  /** Who is signed in, and where their Tidal account page is (when the server has said). No account in the demo. */
+  account: Account | null
   tidalUrl: string | null
+  /** The signed-out demo: the Tidal sign-in section takes the account's place at the bottom. */
+  demo: FrontBoot | null
   currentId: string | null
   /** The subject whose Key facts page is open, if one is. */
   keyFactsId: string | null
@@ -576,6 +579,7 @@ export function Sidebar(props: SidebarProps) {
       </div>
 
       <div className="sb-foot">
+        {props.demo && <TidalSection boot={props.demo} />}
         {props.sync !== 'off' &&
           (() => {
             const info = SYNC_LABELS[props.sync]
@@ -638,10 +642,14 @@ export function Sidebar(props: SidebarProps) {
                   label="Keyboard shortcuts"
                   onSelect={run(props.onShortcuts)}
                 />
-                <MenuDivider />
-                <MenuLabel>Signed in as {props.account.displayName}</MenuLabel>
-                {props.tidalUrl && <MenuItem icon={<ExternalLink size={16} />} href={props.tidalUrl} label="Your Tidal account" onSelect={close} />}
-                <MenuItem icon={<LogOut size={16} />} label="Sign out" onSelect={run(props.onSignOut)} />
+                {props.account && (
+                  <>
+                    <MenuDivider />
+                    <MenuLabel>Signed in as {props.account.displayName}</MenuLabel>
+                    {props.tidalUrl && <MenuItem icon={<ExternalLink size={16} />} href={props.tidalUrl} label="Your Tidal account" onSelect={close} />}
+                    <MenuItem icon={<LogOut size={16} />} label="Sign out" onSelect={run(props.onSignOut)} />
+                  </>
+                )}
               </>
             )
           }}

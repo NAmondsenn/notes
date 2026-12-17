@@ -1,6 +1,7 @@
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { ChevronRight, Pipette } from 'lucide-react'
 import { hexToHsv, hsvToHex, toHex, type Hsv } from '../lib/color'
+import { inDemo } from '../lib/demoMode'
 import { cx } from '../lib/util'
 
 export interface Swatch {
@@ -24,6 +25,7 @@ interface ColorPanelProps {
 const RECENT_LIMIT = 8
 
 function readRecent(key: string): string[] {
+  if (inDemo()) return []
   try {
     const list = JSON.parse(localStorage.getItem(key) ?? '[]') as unknown
     return Array.isArray(list) ? list.filter((c): c is string => typeof c === 'string' && toHex(c) != null) : []
@@ -34,6 +36,8 @@ function readRecent(key: string): string[] {
 
 function rememberRecent(key: string, color: string): string[] {
   const next = [color, ...readRecent(key).filter((c) => c !== color)].slice(0, RECENT_LIMIT)
+  // The demo keeps nothing on the device.
+  if (inDemo()) return next
   try {
     localStorage.setItem(key, JSON.stringify(next))
   } catch {

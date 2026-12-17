@@ -3851,148 +3851,88 @@ kbd {
   }
 }
 
-/* ---------- Front page (signed out) ---------- */
+/* ---------- Signed-out demo: the Tidal section and the top bar's way in ---------- */
 
-.front {
-  max-width: 640px;
-  margin: 0 auto;
-  padding: 40px 16px 56px;
-  min-height: 100%;
-}
-
-.front-head h1 {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.front-sub {
-  margin: 4px 0 20px;
-  color: var(--ink-3);
-  font-size: 13px;
-}
-
-.front-notice {
-  margin: 0 0 12px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.front-card {
+.demo-tidal {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 20px;
-  margin-bottom: 28px;
-  background: var(--bar);
-  border-radius: 14px;
-  box-shadow: var(--shadow-page);
+  gap: 8px;
+  padding: 4px 4px 12px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--line);
 }
 
-.front-btn {
-  height: 40px;
+.demo-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.demo-btn {
   width: 100%;
   white-space: normal;
   text-align: center;
 }
 
-.front-fine {
-  margin: 4px 0 0;
+.demo-link {
+  align-self: center;
+  padding: 2px 6px;
+  color: var(--accent-ink);
+  font-size: 13.5px;
+  font-weight: 550;
+  text-decoration: none;
+  border-radius: 6px;
+}
+
+.demo-link:hover {
+  background: var(--hover);
+  text-decoration: underline;
+}
+
+.demo-fine {
+  margin: 0;
   text-align: center;
-  color: var(--ink-3);
-  font-size: 12.5px;
-}
-
-.front-wait {
-  margin: 0;
-  color: var(--ink-2);
-  line-height: 1.55;
-}
-
-.preview-stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
-  gap: 10px;
-  margin: 0;
-}
-
-.preview-stats.is-two {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.preview-stat {
-  padding: 12px 14px;
-  background: var(--bar);
-  border-radius: 12px;
-  box-shadow: var(--shadow-page);
-  min-width: 0;
-}
-
-.preview-stat dt {
   color: var(--ink-3);
   font-size: 12px;
+  line-height: 1.4;
 }
 
-.preview-stat dd {
-  margin: 2px 0 0;
-  font-size: 22px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  font-variant-numeric: tabular-nums;
+.demo-preview {
+  margin-top: 2px;
 }
 
-.preview-h {
-  margin: 24px 0 10px;
+.demo-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
   font-size: 13px;
-  font-weight: 620;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.demo-wait {
+  margin: 0;
   color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
-.preview-chart {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 6px;
-  padding: 14px 12px 10px;
-  background: var(--bar);
-  border-radius: 12px;
-  box-shadow: var(--shadow-page);
+/* Only while the sidebar is shut (a phone, or a collapsed sidebar): otherwise the section is in view. */
+.demo-top {
+  display: none;
+  height: 30px;
+  margin-left: auto;
+  padding: 0 12px;
 }
 
-.preview-col {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
+.app:not(.sidebar-open) .demo-top {
+  display: inline-flex;
 }
 
-.preview-count {
-  font-size: 11px;
-  color: var(--ink-2);
-  font-variant-numeric: tabular-nums;
-}
-
-.preview-track {
-  display: flex;
-  align-items: flex-end;
-  width: 100%;
-  height: 110px;
-}
-
-.preview-bar {
-  width: 100%;
-  border-radius: 4px 4px 2px 2px;
-  background: var(--accent);
-}
-
-.preview-week {
-  font-size: 10.5px;
-  line-height: 1.2;
-  text-align: center;
-  color: var(--ink-3);
+@media print {
+  .demo-top {
+    display: none !important;
+  }
 }

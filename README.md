@@ -85,7 +85,9 @@ GitHub runs `npm test`, `npm run test:server` and `npm run build` (which also ty
 
 Notes comes with a small server that serves the app, signs people in through Tidal, and keeps each account's notes in step across every device it is signed in on. It runs on Node 18 or newer (the container's own `nodejs` will do; the newer Node above is for building the app), has no other dependencies, and stores notes as plain files.
 
-There is no password in Notes. The sign-in card offers *Sign in with Tidal*, *Continue with Google* (when Tidal offers it) and *Create a Tidal account*; Tidal checks who you are and sends the browser back, and Notes keeps the session in a cookie (`notes_session`, 90 days, renewed as you use it) that scripts on the page can't read. A new Tidal account has to be approved by the admin before it can open Notes; until then it sees a live preview of the numbers and nothing else. *Sign out* in Settings ends this device's session only.
+There is no password in Notes. The Tidal section at the bottom of the sidebar offers *Sign in with Tidal*, *Continue with Google* (when Tidal offers it) and *Create a Tidal account*; Tidal checks who you are and sends the browser back, and Notes keeps the session in a cookie (`notes_session`, 90 days, renewed as you use it) that scripts on the page can't read. A new Tidal account has to be approved by the admin before it can open Notes; until then it sees the preview below, with a waiting message in the sidebar. *Sign out* in Settings ends this device's session only.
+
+**Signed out, Notes is a preview of the real app:** the welcome note and its "Getting started" folder can be edited with everything the editor has, but nothing is saved. The page works in a throwaway browser database (`folio-demo-<random>`, deleted when the page closes and at the next load), makes no sync, picture, storage, summary or Tidal calls, and never touches an account's database or the old `folio` ones. The Tidal sign-in choices sit at the bottom of the sidebar, where the account row is when signed in (a compact *Sign in* shows in the top bar while the sidebar is shut), and a waiting account sees its waiting message there.
 
 Each device keeps its own full copy and works offline; changes are sent when it is next online. If the same note is edited on two devices before they sync, both versions are kept: one stays as the note, the other appears beside it as "(conflicted copy)".
 
@@ -161,7 +163,7 @@ The sidebar shows the sync state. Settings shows who is signed in, a link to you
 
 **Signing out** first sends any changes this device hasn't sent. If some can't be sent (you are offline, say), it asks "N changes haven't reached the server. Sign out anyway?"; answering no changes nothing. Answering yes ends the session and deletes this account's notes from this device's browser (the server still has what it was sent, and other accounts on the device are not touched). Other tabs of the same account are asked first to write out what they are typing, finish syncing and close their copy of the database, so the count includes them; a tab that doesn't answer within 2 seconds is not waited for, and if one was there but didn't finish, the question says another tab is open.
 
-**A sign-out you didn't ask for** (Tidal ended your access, the session ran out, or someone signed in as another account in the same browser) keeps this device's copy when it holds unsent changes, and says so on the front page: "You were signed out. N changes on this device haven't reached the server yet; sign in again as <name> to send them." They are sent the next time that same account signs in on the device. Another account that signs in meanwhile gets its own copy and never opens it. With nothing unsent, the copy is deleted as at a normal sign-out.
+**A sign-out you didn't ask for** (Tidal ended your access, the session ran out, or someone signed in as another account in the same browser) keeps this device's copy when it holds unsent changes, and says so in the sidebar's Tidal section: "You were signed out. N changes on this device haven't reached the server yet; sign in again as <name> to send them." They are sent the next time that same account signs in on the device. Another account that signs in meanwhile gets its own copy and never opens it. With nothing unsent, the copy is deleted as at a normal sign-out.
 
 ### Linking Tidal and GetFlashed
 
@@ -210,7 +212,7 @@ What the links give you:
 
 ### If you can't sign in
 
-Passwords belong to Tidal, so a forgotten one is reset there (Tidal's own sign-in page); nothing on the Notes server needs changing, and no one can be locked out of it by a wrong guess here. Sign-in starts are limited to 30 per address in 15 minutes. If Tidal can't be reached, the sign-in card says "Tidal can't be reached right now" and anyone already signed in carries on working: only Tidal saying an account's access has ended (revoked, declined or deleted) signs it out.
+Passwords belong to Tidal, so a forgotten one is reset there (Tidal's own sign-in page); nothing on the Notes server needs changing, and no one can be locked out of it by a wrong guess here. Sign-in starts are limited to 30 per address in 15 minutes. If Tidal can't be reached, the sign-in section says "Tidal can't be reached right now" and anyone already signed in carries on working: only Tidal saying an account's access has ended (revoked, declined or deleted) signs it out.
 
 ### Lock it down to the tunnel only
 
@@ -238,7 +240,7 @@ Then open http://localhost:8787.
 
 ## Without a server
 
-Notes needs its server to sign in, so the app can't be used from a static web host alone: opened without the server it shows only the sign-in card. A device that has signed in before keeps working offline, from its own copy, until it is next online. Move notes between devices with **Settings → Back up all notes** and **Restore from a backup**. Restoring merges: the newer version of each note wins and nothing is deleted.
+Notes needs its server to sign in, so the app can't be used from a static web host alone: opened without the server it shows the signed-out preview. A device that has signed in before keeps working offline, from its own copy, until it is next online. Move notes between devices with **Settings → Back up all notes** and **Restore from a backup**. Restoring merges: the newer version of each note wins and nothing is deleted.
 
 ## Where notes are kept
 
@@ -285,7 +287,7 @@ Print or save as PDF gives the same sheets as pages view: the same line on top o
 | `scripts/make-icons.mjs` | Draws the app icons in `public/` (run by hand: `node scripts/make-icons.mjs`) |
 | `src/styles.css` | All styling, including dark mode and print |
 | `server/server.mjs` | The sync server: routes and start-up |
-| `server/*.mjs` | Its parts: `config`, `auth` (sign-in through Tidal), `accounts` (grants and sessions), `store` (one account's notes), `migrate` (the first-start copy), `tidal-client`, `tidal-sync`, `deleted`, `preview`, `http` |
+| `server/*.mjs` | Its parts: `config`, `auth` (sign-in through Tidal), `accounts` (grants and sessions), `store` (one account's notes), `migrate` (the first-start copy), `tidal-client`, `tidal-sync`, `deleted`, `http` |
 | `server/*.test.mjs` | The server's tests (`npm run test:server`) |
 | `deploy/notes.service` | systemd unit for running the server |
 | `deploy/adding-a-site.md` | How to add another site to the same container and tunnel |

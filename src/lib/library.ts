@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { JSONContent } from '@tiptap/core'
 import { accountKey, openAccountId } from './account'
+import { inDemo } from './demoMode'
 import { store } from './db'
 import { canMoveFolder, subtreeIds } from './folders'
 import type { NoteMeta, Notebook } from './types'
@@ -86,6 +87,8 @@ function seededKey(): string {
 }
 
 function alreadySeeded(): boolean {
+  // The demo's database is new every page, and a mark kept for it would be one the admin's sign-in could pick up.
+  if (inDemo()) return false
   try {
     return localStorage.getItem(seededKey()) != null
   } catch {
@@ -94,6 +97,7 @@ function alreadySeeded(): boolean {
 }
 
 function markSeeded() {
+  if (inDemo()) return
   try {
     localStorage.setItem(seededKey(), '1')
   } catch {

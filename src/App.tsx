@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FileUp, PanelLeft, SquarePen } from 'lucide-react'
 import { Dialog, type DialogRequest } from './components/Dialog'
+import { DemoContext, DemoTopButton } from './components/DemoSignIn'
 import { KeyFactsView } from './components/KeyFactsView'
 import { Shortcuts } from './components/Shortcuts'
 import { Sidebar } from './components/Sidebar'
 import { Switcher } from './components/Switcher'
 import { TidalPill } from './components/TidalPill'
 import { NoteView } from './editor/NoteView'
-import { signedOutElsewhere, signOutHere, watchSignOuts, type Account } from './lib/account'
+import { signedOutElsewhere, signOutHere, watchSignOuts, type Account, type FrontBoot } from './lib/account'
 import { applyAccent, DEFAULT_ACCENT } from './lib/accent'
 import { readBackup, store } from './lib/db'
 import { useLibrary, type NewNote } from './lib/library'
@@ -32,12 +33,15 @@ function applyTheme(theme: ThemeMode) {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', bar || '#ffffff')
 }
 
-export interface AppProps {
-  account: Account
-  tidalUrl: string | null
-}
+/**
+ * Either a signed-in account's app, or the signed-out demo (the same app on a throwaway database, with no server calls
+ * and the Tidal sign-in section where the account row is).
+ */
+export type AppProps =
+  | { account: Account; tidalUrl: string | null; demo?: undefined }
+  | { demo: FrontBoot; account?: undefined; tidalUrl?: undefined }
 
-export default function App({ account, tidalUrl }: AppProps) {
+export default function App({ account, tidalUrl, demo }: AppProps) {
   const [toasts, setToasts] = useState<Toast[]>([])
   const toastId = useRef(0)
   const notify = useCallback((text: string) => {
@@ -94,6 +98,8 @@ export default function App({ account, tidalUrl }: AppProps) {
         notify('A note was changed on two devices. The version from this device was kept as a copy.')
       }
     })
+    // The demo has no server and no account: nothing to sync.
+    if (!account) return stopListening
     const stopSync = startSync(account)
     return () => {
       stopListening()
@@ -105,14 +111,16 @@ export default function App({ account, tidalUrl }: AppProps) {
   // which says so.
   useEffect(
     () =>
-      onSignedOut(() => {
-        void signedOutElsewhere(account).finally(() => window.location.assign('./'))
-      }),
+      account
+        ? onSignedOut(() => {
+            void signedOutElsewhere(account).finally(() => window.location.assign('./'))
+          })
+        : undefined,
     [account],
   )
   useEffect(() => onSyncNotice(notify), [notify])
   // Another tab signing this account out asks this one to let go of its database first.
-  useEffect(() => watchSignOuts(account.id), [account.id])
+  useEffect(() => (account ? watchSignOuts(account.id) : undefined), [account])
 
   // Signing out asks through the usual dialog; closing it any other way counts as no.
   const answer = useRef<((yes: boolean) => void) | null>(null)
@@ -151,7 +159,7 @@ export default function App({ account, tidalUrl }: AppProps) {
   })
   const signingOut = useRef(false)
   const signOut = useEvent(async () => {
-    if (signingOut.current) return
+    if (signingOut.current || !account) return
     signingOut.current = true
     try {
       await signOutHere(account, ask)
@@ -437,6 +445,8 @@ export default function App({ account, tidalUrl }: AppProps) {
   })
 
   const toggleSidebar = useEvent(() => setSidebarOpen((open) => !open))
+  const openSidebar = useEvent(() => setSidebarOpen(true))
+  const demoContext = useMemo(() => (demo ? { boot: demo, openSidebar } : null), [demo, openSidebar])
 
   // Shortcuts that work anywhere in the app. (Formatting shortcuts belong to the editor.)
   useEffect(() => {
@@ -471,114 +481,121 @@ export default function App({ account, tidalUrl }: AppProps) {
   }, [newNote, toggleSidebar])
 
   return (
-    <div className={cx('app', sidebarOpen && 'sidebar-open')}>
-      <Sidebar
-        lib={lib}
-        account={account}
-        tidalUrl={tidalUrl}
-        currentId={keyFactsFolder ? null : (current?.id ?? null)}
-        keyFactsId={keyFactsFolder?.id ?? null}
-        onKeyFacts={openKeyFacts}
-        collapsed={collapsed}
-        sort={sort}
-        theme={theme}
-        sync={sync}
-        accent={accent}
-        // Keep the colour as actually used (darkened if it was too pale to read),
-        // so the next launch can apply it before the app has loaded.
-        onAccent={(color) => setAccent(applyAccent(color))}
-        onShortcuts={() => setShortcutsOpen(true)}
-        onSync={onSyncClick}
-        onSignOut={signOut}
-        onToggleNotebook={toggleNotebook}
-        onSort={setSort}
-        onTheme={setTheme}
-        onOpen={openNote}
-        onNewNote={newNote}
-        onNewFromTemplate={newFromTemplate}
-        onJump={() => setSwitcherOpen(true)}
-        onNewNotebook={newNotebook}
-        onNewSubfolder={newSubfolder}
-        onRenameNotebook={renameNotebook}
-        onDeleteNotebook={deleteNotebook}
-        onMoveNote={moveNote}
-        onMoveNotebook={moveFolder}
-        onDeleteForever={deleteForever}
-        onEmptyTrash={emptyTrash}
-        onImport={importDocuments}
-        onBackup={backUp}
-        onRestore={restore}
-        onClose={() => setSidebarOpen(false)}
-      />
-      {sidebarOpen && <div className="scrim" onClick={() => setSidebarOpen(false)} />}
-
-      {keyFactsFolder ? (
-        <KeyFactsView folder={keyFactsFolder} lib={lib} onToggleSidebar={toggleSidebar} onOpenFact={openFact} />
-      ) : current ? (
-        <NoteView
-          key={`${current.id}:${epoch}`}
-          note={current}
-          notebook={currentNotebook}
+    <DemoContext.Provider value={demoContext}>
+      <div className={cx('app', sidebarOpen && 'sidebar-open')}>
+        <Sidebar
           lib={lib}
-          focusTitle={focusTitleFor === current.id}
-          onToggleSidebar={toggleSidebar}
-          onMove={moveNote}
+          account={account ?? null}
+          tidalUrl={tidalUrl ?? null}
+          demo={demo ?? null}
+          currentId={keyFactsFolder ? null : (current?.id ?? null)}
+          keyFactsId={keyFactsFolder?.id ?? null}
+          onKeyFacts={openKeyFacts}
+          collapsed={collapsed}
+          sort={sort}
+          theme={theme}
+          sync={sync}
+          accent={accent}
+          // Keep the colour as actually used (darkened if it was too pale to read),
+          // so the next launch can apply it before the app has loaded.
+          onAccent={(color) => setAccent(applyAccent(color))}
+          onShortcuts={() => setShortcutsOpen(true)}
+          onSync={onSyncClick}
+          onSignOut={signOut}
+          onToggleNotebook={toggleNotebook}
+          onSort={setSort}
+          onTheme={setTheme}
+          onOpen={openNote}
+          onNewNote={newNote}
+          onNewFromTemplate={newFromTemplate}
+          onJump={() => setSwitcherOpen(true)}
+          onNewNotebook={newNotebook}
+          onNewSubfolder={newSubfolder}
+          onRenameNotebook={renameNotebook}
+          onDeleteNotebook={deleteNotebook}
+          onMoveNote={moveNote}
+          onMoveNotebook={moveFolder}
           onDeleteForever={deleteForever}
-          onOpen={openNote}
-          onSaveAsTemplate={saveAsTemplate}
-          notify={notify}
-          revealFact={revealFact?.noteId === current.id ? revealFact.index : null}
-          onRevealed={factRevealed}
+          onEmptyTrash={emptyTrash}
+          onImport={importDocuments}
+          onBackup={backUp}
+          onRestore={restore}
+          onClose={() => setSidebarOpen(false)}
         />
-      ) : (
-        <div className="main">
-          <header className="topbar">
-            <button type="button" className="icon-btn" aria-label="Show or hide sidebar" onClick={toggleSidebar}>
-              <PanelLeft size={18} />
-            </button>
-          </header>
-          {lib.ready && (
-            <div className="empty">
-              <h1>No note open</h1>
-              <p>Start a new note, or open a Word document or PDF you already have.</p>
-              <div className="empty-actions">
-                <button type="button" className="btn is-primary" onClick={() => newNote()}>
-                  <SquarePen size={16} /> New note
-                </button>
-                <button type="button" className="btn" onClick={importDocuments}>
-                  <FileUp size={16} /> Open a file
-                </button>
+        {sidebarOpen && <div className="scrim" onClick={() => setSidebarOpen(false)} />}
+
+        {keyFactsFolder ? (
+          <KeyFactsView folder={keyFactsFolder} lib={lib} onToggleSidebar={toggleSidebar} onOpenFact={openFact} />
+        ) : current ? (
+          <NoteView
+            key={`${current.id}:${epoch}`}
+            note={current}
+            notebook={currentNotebook}
+            lib={lib}
+            focusTitle={focusTitleFor === current.id}
+            onToggleSidebar={toggleSidebar}
+            onMove={moveNote}
+            onDeleteForever={deleteForever}
+            onOpen={openNote}
+            onSaveAsTemplate={saveAsTemplate}
+            notify={notify}
+            revealFact={revealFact?.noteId === current.id ? revealFact.index : null}
+            onRevealed={factRevealed}
+          />
+        ) : (
+          <div className="main">
+            <header className="topbar">
+              <button type="button" className="icon-btn" aria-label="Show or hide sidebar" onClick={toggleSidebar}>
+                <PanelLeft size={18} />
+              </button>
+              <DemoTopButton />
+            </header>
+            {lib.ready && (
+              <div className="empty">
+                <h1>No note open</h1>
+                <p>Start a new note, or open a Word document or PDF you already have.</p>
+                <div className="empty-actions">
+                  <button type="button" className="btn is-primary" onClick={() => newNote()}>
+                    <SquarePen size={16} /> New note
+                  </button>
+                  <button type="button" className="btn" onClick={importDocuments}>
+                    <FileUp size={16} /> Open a file
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      <TidalPill
-        notebook={currentSubject}
-        detail={current?.title.trim() || undefined}
-        trashed={current != null && current.trashedAt != null}
-      />
-      <Dialog request={dialog} onClose={closeDialog} />
-      {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
-      {switcherOpen && (
-        <Switcher
-          notes={lib.notes}
-          notebooks={lib.notebooks}
-          currentId={current?.id ?? null}
-          onOpen={openNote}
-          onCreate={(title) => newNote(undefined, { title })}
-          onClose={() => setSwitcherOpen(false)}
-        />
-      )}
-
-      <div className="toasts" role="status" aria-live="polite">
-        {toasts.map((t) => (
-          <div key={t.id} className="toast">
-            {t.text}
+            )}
           </div>
-        ))}
+        )}
+
+        {/* Tidal's timer is the signed-in student's own: the demo has none. */}
+        {!demo && (
+          <TidalPill
+            notebook={currentSubject}
+            detail={current?.title.trim() || undefined}
+            trashed={current != null && current.trashedAt != null}
+          />
+        )}
+        <Dialog request={dialog} onClose={closeDialog} />
+        {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
+        {switcherOpen && (
+          <Switcher
+            notes={lib.notes}
+            notebooks={lib.notebooks}
+            currentId={current?.id ?? null}
+            onOpen={openNote}
+            onCreate={(title) => newNote(undefined, { title })}
+            onClose={() => setSwitcherOpen(false)}
+          />
+        )}
+
+        <div className="toasts" role="status" aria-live="polite">
+          {toasts.map((t) => (
+            <div key={t.id} className="toast">
+              {t.text}
+            </div>
+          ))}
+        </div>
       </div>
-    </div>
+    </DemoContext.Provider>
   )
 }

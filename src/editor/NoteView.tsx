@@ -36,6 +36,7 @@ import { Dropdown, MenuDivider, MenuItem, MenuLabel } from '../components/Popove
 import { SummaryPanel, SummaryToggle, useSummaryRun } from '../components/SummaryPanel'
 import { Tags } from '../components/Tags'
 import { useAccount } from '../lib/account'
+import { DemoTopButton } from '../components/DemoSignIn'
 import { ASSET_PREFIX, assets } from '../lib/assets'
 import { store } from '../lib/db'
 import { clearReplaced, needAssets, onAssets, registerEditorFlush, wasReplaced } from '../lib/sync'
@@ -144,6 +145,7 @@ export function NoteView(props: NoteViewProps) {
           <button type="button" className="icon-btn" aria-label="Show or hide sidebar" onClick={props.onToggleSidebar}>
             <PanelLeft size={18} />
           </button>
+          <DemoTopButton />
         </header>
         <div className="workspace">
           {state === 'failed' ? (
@@ -760,6 +762,7 @@ function NoteEditor({
           <ChevronRight size={14} className="crumb-sep" />
           <span className="crumb-title">{title}</span>
         </div>
+        <DemoTopButton />
         <span className="status" aria-live="polite">
           <span className="status-words">
             {/* Kept out of the live region: a screen reader would read "1 of", "2 of" on every key, and it reads the selection anyway. */}

@@ -299,7 +299,8 @@ export async function fetchStorage(): Promise<StorageInfo | null> {
 
 /** A note has been opened that is missing these pictures: fetch them soon. */
 export function needAssets(ids: string[]) {
-  if (!ids.length) return
+  // With no account (the demo) there is no server to fetch from, and no list of its own to keep.
+  if (!ids.length || !accountId) return
   const list = wanted()
   ids.forEach((id) => list.add(id))
   saveWanted(list)

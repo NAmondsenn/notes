@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { inDemo } from './demoMode'
 
 export function uid(): string {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
@@ -114,11 +115,14 @@ export function useNarrow(): boolean {
   return narrow
 }
 
-/** useState that remembers its value in localStorage. */
+/** What the signed-out demo may read of the device's own choices: how the app looks, nothing about any account. */
+const DEMO_READS = new Set(['folio.theme', 'folio.accent', 'folio.sort', 'folio.collapsed', 'folio.outline', 'folio.pages'])
+
+/** useState that remembers its value in localStorage. In the demo it reads the look of the app, and never writes. */
 export function useLocalState<T>(key: string, initial: T | (() => T)) {
   const [value, setValue] = useState<T>(() => {
     try {
-      const raw = localStorage.getItem(key)
+      const raw = inDemo() && !DEMO_READS.has(key) ? null : localStorage.getItem(key)
       if (raw != null) return JSON.parse(raw) as T
     } catch {
       // Unreadable storage just means we start from the default.
@@ -126,6 +130,7 @@ export function useLocalState<T>(key: string, initial: T | (() => T)) {
     return typeof initial === 'function' ? (initial as () => T)() : initial
   })
   useEffect(() => {
+    if (inDemo()) return
     try {
       localStorage.setItem(key, JSON.stringify(value))
     } catch {

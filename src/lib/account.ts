@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react'
 import { assets } from './assets'
 import { store } from './db'
+import { enterDemo, inDemo } from './demoMode'
 import { flushEditors, pauseSync, syncBeforeSignOut } from './sync'
 
 /**
@@ -55,6 +56,8 @@ function read(key: string): string | null {
 }
 
 function write(key: string, value: string | null) {
+  // The demo is not an account: nothing it does may touch what account mode reads at the next sign-in.
+  if (inDemo()) return
   try {
     if (value === null) localStorage.removeItem(key)
     else localStorage.setItem(key, value)
@@ -92,8 +95,26 @@ export async function fetchMe(): Promise<Me | 'offline'> {
 let current: Databases | null = null
 let currentId: string | null = null
 
+/** Every database the demo makes starts with this; nothing else ever does. */
+export const DEMO_PREFIX = 'folio-demo-'
+
+/** The signed-out demo's databases, and no others. Once this page is the demo, it can only ever work in these. */
+export function setDemoDatabases(names: Databases): void {
+  if (!names.notes.startsWith(DEMO_PREFIX) || !names.assets.startsWith(DEMO_PREFIX)) throw new Error('Not a demo database.')
+  enterDemo()
+  setDatabases(names, null)
+}
+
+/** The demo has no account and no database of its own to sign out of, adopt or delete: refuse, rather than risk one. */
+function refuseInDemo(): void {
+  if (inDemo()) throw new Error('The demo has no account.')
+}
+
 /** Names the databases this page works in. Anything open under other names is closed first. */
 export function setDatabases(names: Databases, accountId: string | null = null): void {
+  if (inDemo() && (!names.notes.startsWith(DEMO_PREFIX) || !names.assets.startsWith(DEMO_PREFIX))) {
+    throw new Error('The demo works in its own databases only.')
+  }
   if (current && (current.notes !== names.notes || current.assets !== names.assets)) {
     void store.close()
     void assets.close()
@@ -235,6 +256,7 @@ function moveSummaries(accountId: string) {
 
 /** Which databases hold this account's notes, deciding (and recording) the admin's adoption of the old one. */
 export async function chooseDatabases(account: Account): Promise<Databases> {
+  refuseInDemo()
   if (account.role !== 'admin') return namedFor(account.id)
   const adopted = read(ADOPTED)
   if (adopted === account.id) return { ...LEGACY }
@@ -271,6 +293,7 @@ function deleteDatabase(name: string): Promise<void> {
 
 /** Removes an account's databases and the per-account keys that go with them. */
 export async function deleteLocalData(accountId: string, names: Databases): Promise<void> {
+  refuseInDemo()
   if (current && (current.notes === names.notes || current.assets === names.assets)) await closeDatabases()
   await deleteDatabase(names.notes)
   await deleteDatabase(names.assets)
@@ -450,6 +473,7 @@ function forgetSummaries() {
  * deleted, so a failed request leaves everything as it was (and throws, for the caller to say so).
  */
 export async function signOutHere(account: Account, ask: (question: string) => Promise<boolean>): Promise<'signed-out' | 'stayed'> {
+  refuseInDemo()
   const names = knownDatabases(account)
   setDatabases(names, account.id)
   const channel = channelFor(account.id)
@@ -557,6 +581,9 @@ export function useAccount(): Account | null {
 export type Boot =
   | { kind: 'app'; account: Account; tidalUrl: string | null }
   | { kind: 'front'; account: Account | null; notice: string | null; kept: Kept[] } // account set only when pending
+
+/** What the signed-out demo is told: the sign-in message to show, and the waiting account if there is one. */
+export type FrontBoot = Extract<Boot, { kind: 'front' }>
 
 function noticeOf(params: URLSearchParams): string | null {
   if (params.get('signin') !== 'failed') return null

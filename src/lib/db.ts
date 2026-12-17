@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { databaseNames } from './account'
+import { inDemo } from './demoMode'
 import { assets, base64Of, bytesFromBase64, refsIn } from './assets'
 import type { Backup, NoteDoc, NoteMeta, Notebook } from './types'
 import { uid } from './util'
@@ -79,9 +80,14 @@ function db() {
       }
     },
     blocking(_current, _blocked, event) {
+      ;(event.target as IDBDatabase).close()
+      // The demo's database is deleted as its page closes (or by a later page): let it go, and don't reload into a loop.
+      if (inDemo()) {
+        handle = null
+        return
+      }
       // A newer version of the app is opening in another tab. Step aside so it
       // can upgrade the stored notes, then load that version here too.
-      ;(event.target as IDBDatabase).close()
       window.location.reload()
     },
   }))

@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { databaseNames } from './account'
+import { inDemo } from './demoMode'
 import type { NoteDoc } from './types'
 
 /**
@@ -43,6 +44,13 @@ function db() {
       d.createObjectStore('assets', { keyPath: 'id' })
       d.createObjectStore('waiting', { keyPath: 'id' })
     },
+    // The demo's database is deleted as its page closes (or by a later page): let it go.
+    blocking: inDemo()
+      ? (_current, _blocked, event) => {
+          ;(event.target as IDBDatabase).close()
+          handle = null
+        }
+      : undefined,
   }))
 }
 

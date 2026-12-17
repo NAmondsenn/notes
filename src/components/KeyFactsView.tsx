@@ -9,6 +9,7 @@ import type { Library } from '../lib/library'
 import type { NoteMeta, Notebook } from '../lib/types'
 import { extensions } from '../editor/extensions'
 import { readKeyFacts, type KeyFactItem, type KeyFactRun } from '../editor/keyFacts'
+import { DemoTopButton } from './DemoSignIn'
 
 let schema: Schema | null = null
 
@@ -90,6 +91,7 @@ export function KeyFactsView({
           <ChevronRight size={14} className="crumb-sep" />
           <span className="crumb-title">Key facts</span>
         </div>
+        <DemoTopButton />
         <span className="status">
           {groups && (
             <span className="status-words">

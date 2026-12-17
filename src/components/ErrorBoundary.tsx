@@ -1,7 +1,7 @@
 import { Component, type ReactNode } from 'react'
 
 /** Shows a way back if something unexpected breaks, instead of a blank screen. */
-export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+export class ErrorBoundary extends Component<{ children: ReactNode; demo?: boolean }, { failed: boolean }> {
   state = { failed: false }
 
   static getDerivedStateFromError() {
@@ -17,7 +17,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: 
     return (
       <div className="empty crash">
         <h1>Something went wrong</h1>
-        <p>Your notes are saved on this device. Reload to carry on.</p>
+        <p>{this.props.demo ? 'Nothing in the preview is saved. Reload to start it again.' : 'Your notes are saved on this device. Reload to carry on.'}</p>
         <button type="button" className="btn is-primary" onClick={() => window.location.reload()}>
           Reload
         </button>
