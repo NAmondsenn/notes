@@ -37,6 +37,7 @@ import { SummaryPanel, SummaryToggle, useSummaryRun } from '../components/Summar
 import { Tags } from '../components/Tags'
 import { useAccount } from '../lib/account'
 import { DemoTopButton } from '../components/DemoSignIn'
+import { inDemo } from '../lib/demoMode'
 import { ASSET_PREFIX, assets } from '../lib/assets'
 import { store } from '../lib/db'
 import { clearReplaced, needAssets, onAssets, registerEditorFlush, wasReplaced } from '../lib/sync'
@@ -777,7 +778,7 @@ function NoteEditor({
               {sheets.pages}
             </span>
           )}
-          {!trashed && <span className={cx('status-save', saving && 'is-saving')}>{saving ? 'Saving…' : 'Saved'}</span>}
+          {!trashed && <span className={cx('status-save', saving && 'is-saving')}>{inDemo() ? 'Preview' : saving ? 'Saving…' : 'Saved'}</span>}
         </span>
         {fixed && fit < 1 && (
           <button

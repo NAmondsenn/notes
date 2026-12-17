@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { clearPagesTrying, markPagesTrying, recoverPages, takePagesNotice } from './pagesRecovery'
 
 describe('pages view recovery', () => {
@@ -34,5 +34,20 @@ describe('pages view recovery', () => {
     }
     expect(() => markPagesTrying()).not.toThrow()
     Storage.prototype.setItem = real
+  })
+})
+
+describe('in the signed-out demo', () => {
+  test('the layout marker is never put down, so the demo cannot switch the view off for a real load', async () => {
+    vi.resetModules()
+    localStorage.clear()
+    ;(await import('../lib/demoMode')).enterDemo()
+    const demo = await import('./pagesRecovery')
+    demo.markPagesTrying()
+    expect(localStorage.getItem('folio.pages.trying')).toBeNull()
+    localStorage.setItem('folio.pages.trying', '1')
+    demo.clearPagesTrying()
+    // Not the demo's marker to take up either.
+    expect(localStorage.getItem('folio.pages.trying')).toBe('1')
   })
 })

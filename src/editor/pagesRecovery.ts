@@ -4,6 +4,8 @@
  * so finding one at startup means the page froze inside one, and the view starts off.
  */
 
+import { inDemo } from '../lib/demoMode'
+
 const TRYING = 'folio.pages.trying'
 const WANTED = 'folio.pages'
 
@@ -17,11 +19,14 @@ const write = (action: () => void) => {
   }
 }
 
+// The demo keeps nothing on the device, and a marker left by it would only switch off the view for the next real load.
 export function markPagesTrying() {
+  if (inDemo()) return
   write(() => localStorage.setItem(TRYING, '1'))
 }
 
 export function clearPagesTrying() {
+  if (inDemo()) return
   write(() => localStorage.removeItem(TRYING))
 }
 

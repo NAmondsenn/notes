@@ -50,7 +50,6 @@ async function boot(front: FrontBoot) {
   await act(async () => new Promise((r) => setTimeout(r, 50)))
 }
 
-const text = () => container.textContent ?? ''
 const urls = () => fetchSpy.mock.calls.map((c) => String(c[0]))
 
 describe('the signed-out page is the app in demo mode', () => {
@@ -62,7 +61,8 @@ describe('the signed-out page is the app in demo mode', () => {
     // The note is open, in the editor, with its toolbar.
     expect(container.querySelector('.crumb-title')?.textContent).toBe('Welcome to Notes')
     expect(container.querySelector('.toolbar')).not.toBeNull()
-    expect(container.querySelector('[aria-label="Draw"], button[title="Draw"]') ?? text().includes('Draw')).toBeTruthy()
+    const draw = [...container.querySelectorAll('.toolbar button')].find((b) => b.textContent?.trim() === 'Draw')
+    expect(draw?.getAttribute('title') ?? draw?.getAttribute('aria-label')).toBe('Draw or write by hand')
     // None of the admin's data, and nothing else of anyone's.
     expect(side.querySelectorAll('.note-row').length).toBe(1)
   })
@@ -118,6 +118,23 @@ describe('the signed-out page is the app in demo mode', () => {
     expect(container.querySelector('.sb-foot [role="alert"]')?.textContent).toBe("Tidal can't be reached right now. Try again in a little while.")
   })
 
+  test('the top bar says Preview, never Saved, and turning pages view on writes nothing to the device', async () => {
+    await boot(out)
+    const bar = () => container.querySelector('.topbar .status-save')?.textContent
+    expect(bar()).toBe('Preview')
+    const before = JSON.stringify(Object.entries(localStorage))
+    const writes = vi.spyOn(Storage.prototype, 'setItem')
+    const pages = container.querySelector<HTMLButtonElement>('button[aria-label="Pages view"]')!
+    await act(async () => pages.click())
+    await act(async () => new Promise((r) => setTimeout(r, 100)))
+    // (jsdom can't lay pages out, so the view may switch itself off again: what matters is what was written.)
+    expect(container.querySelector('.topbar')?.textContent).not.toContain('Saved')
+    expect(JSON.stringify(Object.entries(localStorage))).toBe(before)
+    expect(localStorage.getItem('folio.pages.trying')).toBeNull()
+    expect(writes).not.toHaveBeenCalled()
+    writes.mockRestore()
+  })
+
   test('new notes are made and typed into, and nothing is saved to the browser beyond the demo database', async () => {
     await boot(out)
     const before = JSON.stringify(Object.entries(localStorage))
@@ -128,5 +145,21 @@ describe('the signed-out page is the app in demo mode', () => {
     expect(JSON.stringify(Object.entries(localStorage))).toBe(before)
     const names = (await indexedDB.databases()).map((d) => d.name ?? '')
     expect(names.every((n) => n.startsWith('folio-demo-'))).toBe(true)
+  })
+})
+
+describe('account mode is not the demo', () => {
+  test('the top bar says Saved, not Preview', async () => {
+    const account = await import('./lib/account')
+    const me = { id: '11111111-1111-4111-8111-111111111111', username: 'sam', displayName: 'Sam', status: 'approved' as const, role: 'user' as const }
+    account.setDatabases({ notes: `folio:${me.id}`, assets: `folio-assets:${me.id}` }, me.id)
+    const { default: App } = await import('./App')
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () => root!.render(createElement(App, { account: me, tidalUrl: null })))
+    for (let i = 0; i < 60 && !container.querySelector('.topbar .status-save'); i++) await act(async () => new Promise((r) => setTimeout(r, 10)))
+    expect(container.querySelector('.topbar .status-save')?.textContent).toBe('Saved')
+    expect(container.querySelector('.topbar')?.textContent).not.toContain('Preview')
   })
 })
