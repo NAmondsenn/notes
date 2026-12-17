@@ -79,8 +79,8 @@ describe('the signed-out page is the app in demo mode', () => {
   test('the Tidal section is at the bottom of the sidebar, and what needs the server is not there', async () => {
     await boot(out)
     const foot = container.querySelector('.sb-foot')!
-    expect(foot.querySelector('.demo-tidal')).not.toBeNull()
-    for (const words of ['Sign in with Tidal', 'Continue with Google', 'Create a Tidal account', 'Notes uses your Tidal account.', 'Preview: nothing here is saved.']) {
+    expect(foot.querySelector('.demo-card')).not.toBeNull()
+    for (const words of ['Keep your own notes', 'Sign in with Tidal', 'Continue with Google', 'Create an account', 'Uses your Tidal account. Nothing here is saved.']) {
       expect(foot.textContent).toContain(words)
     }
     // No sync row, no Tidal timer pill, no summary button.

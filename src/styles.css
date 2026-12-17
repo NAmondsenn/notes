@@ -3853,39 +3853,94 @@ kbd {
 
 /* ---------- Signed-out demo: the Tidal section and the top bar's way in ---------- */
 
-.demo-tidal {
+/* The card: Tidal's sign-in card in Notes' own colours, without the password boxes. */
+.demo-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 4px 4px 12px;
-  margin-bottom: 8px;
-  border-bottom: 1px solid var(--line);
+  gap: 10px;
+  padding: 16px;
+  margin: 2px 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--bar);
+}
+
+.demo-card h3 {
+  margin: 0;
+  font-size: 19px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.demo-intro {
+  margin: 0 0 2px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.45;
 }
 
 .demo-choices {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .demo-btn {
   width: 100%;
+  height: 40px;
+  border-radius: 10px;
   white-space: normal;
   text-align: center;
 }
 
-.demo-link {
-  align-self: center;
-  padding: 2px 6px;
-  color: var(--accent-ink);
+.demo-google {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 40px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid var(--line-strong);
+  color: #1f1f1f;
   font-size: 13.5px;
-  font-weight: 550;
+  font-weight: 600;
   text-decoration: none;
-  border-radius: 6px;
 }
 
-.demo-link:hover {
-  background: var(--hover);
+.demo-google:hover {
+  background: #f4f6f8;
+}
+
+.demo-or {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.demo-or span {
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.demo-switch {
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.demo-switch a {
+  color: var(--accent-ink);
+  font-weight: 550;
+  text-decoration: none;
+}
+
+.demo-switch a:hover {
   text-decoration: underline;
 }
 
@@ -3895,10 +3950,6 @@ kbd {
   color: var(--ink-3);
   font-size: 12px;
   line-height: 1.4;
-}
-
-.demo-preview {
-  margin-top: 2px;
 }
 
 .demo-notice {
@@ -3919,16 +3970,58 @@ kbd {
   line-height: 1.5;
 }
 
+/* Short screens: the card tightens so the list above it keeps room, and the list is what scrolls. */
+@media (max-height: 760px) {
+  .demo-card {
+    gap: 8px;
+    padding: 12px;
+  }
+
+  .demo-choices {
+    gap: 8px;
+  }
+
+  .demo-btn,
+  .demo-google {
+    height: 36px;
+  }
+
+  .demo-intro {
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+}
+
 /* Only while the sidebar is shut (a phone, or a collapsed sidebar): otherwise the section is in view. */
 .demo-top {
   display: none;
-  height: 30px;
+  flex: none;
+  height: 28px;
   margin-left: auto;
-  padding: 0 12px;
+  padding: 0 10px;
+  gap: 5px;
+  font-size: 13px;
 }
 
 .app:not(.sidebar-open) .demo-top {
   display: inline-flex;
+}
+
+/* On a phone the word steps aside to an icon (still read out), so the note title keeps its room. */
+@media (max-width: 480px) {
+  .demo-top-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .demo-top {
+    width: 34px;
+    padding: 0;
+  }
 }
 
 @media print {

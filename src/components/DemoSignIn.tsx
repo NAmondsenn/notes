@@ -1,3 +1,4 @@
+import { LogIn } from 'lucide-react'
 import { createContext, useContext, useEffect, useState } from 'react'
 import { keptNotice, type FrontBoot } from '../lib/account'
 import { fetchAuthOptions } from '../lib/authOptions'
@@ -22,7 +23,14 @@ export function TidalSection({ boot }: { boot: FrontBoot }) {
   }, [pending])
 
   return (
-    <section className="demo-tidal" aria-label="Sign in with Tidal">
+    <section className="demo-card" aria-labelledby="demo-card-title">
+      <h3 id="demo-card-title">Keep your own notes</h3>
+      {!pending && (
+        <p className="demo-intro">
+          Write and organise your notes on any device, with folders, key facts and drawing. New accounts are approved by
+          hand.
+        </p>
+      )}
       {boot.notice && (
         <p className="demo-notice" role="alert">
           {boot.notice}
@@ -34,7 +42,7 @@ export function TidalSection({ boot }: { boot: FrontBoot }) {
         </p>
       ))}
       {pending ? <WaitingCard name={pending.displayName} /> : <SignInCard google={google} />}
-      <p className="demo-fine demo-preview">Preview: nothing here is saved.</p>
+      <p className="demo-fine">Uses your Tidal account. Nothing here is saved.</p>
     </section>
   )
 }
@@ -58,7 +66,8 @@ export function DemoTopButton() {
   }
   return (
     <a className="btn is-primary demo-top" href="auth/start?via=password">
-      Sign in
+      <LogIn size={15} aria-hidden="true" />
+      <span className="demo-top-word">Sign in</span>
     </a>
   )
 }

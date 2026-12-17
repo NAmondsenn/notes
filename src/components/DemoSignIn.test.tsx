@@ -49,38 +49,55 @@ afterEach(async () => {
 })
 
 describe('the Tidal section in the sidebar', () => {
-  test('it offers the three choices and says what Notes uses and that nothing is saved', async () => {
+  test('it is a card in the shape of Tidal\'s own, with the heading and line worded for Notes', async () => {
     await show(out)
-    expect(hrefs().length).toBe(3)
-    expect(hrefs()[0]).toMatch(/auth\/start\?via=password$/)
-    expect(hrefs()[1]).toMatch(/auth\/start\?via=google$/)
-    expect(hrefs()[2]).toMatch(/auth\/start\?via=signup$/)
-    for (const words of [
-      'Sign in with Tidal',
-      'Continue with Google',
-      'Create a Tidal account',
-      'Notes uses your Tidal account.',
-      'Preview: nothing here is saved.',
-    ]) {
-      expect(text()).toContain(words)
-    }
-    // Relative, so it works from any base; and links, never requests.
-    expect(hrefs().every((h) => !h.startsWith('/'))).toBe(true)
+    expect(container.querySelector('section.demo-card h3')?.textContent).toBe('Keep your own notes')
+    expect(container.querySelector('.demo-intro')?.textContent).toBe(
+      'Write and organise your notes on any device, with folders, key facts and drawing. New accounts are approved by hand.',
+    )
     const primary = container.querySelector('a.is-primary')
     expect(primary?.textContent).toBe('Sign in with Tidal')
+    expect(primary?.getAttribute('href')).toBe('auth/start?via=password')
+    expect(container.querySelector('.demo-switch')?.textContent).toBe('New here? Create an account')
+    expect(container.querySelector('.demo-switch a')?.textContent).toBe('Create an account')
+    expect(container.querySelector('.demo-switch a')?.getAttribute('href')).toBe('auth/start?via=signup')
+    expect(container.querySelector('.demo-fine')?.textContent).toBe('Uses your Tidal account. Nothing here is saved.')
   })
 
-  test("Google is left out when Tidal doesn't offer it", async () => {
+  test('there are no username or password boxes, only links', async () => {
+    await show(out)
+    expect(container.querySelector('input, form, textarea')).toBeNull()
+  })
+
+  test('Continue with Google, with its logo, and the or divider come before Sign in, when Tidal offers Google', async () => {
+    await show(out)
+    const google = [...container.querySelectorAll('a')].find((a) => a.textContent?.includes('Continue with Google'))!
+    expect(google.getAttribute('href')).toBe('auth/start?via=google')
+    expect(google.querySelector('svg')).not.toBeNull()
+    expect(google.classList.contains('is-primary')).toBe(false)
+    const divider = container.querySelector('.demo-or')!
+    expect(divider.textContent).toBe('or')
+    const order = [...container.querySelectorAll('a.demo-google, .demo-or, a.is-primary')]
+    expect(order.map((n) => n.className.includes('demo-google') ? 'google' : n.className.includes('demo-or') ? 'or' : 'signin')).toEqual(['google', 'or', 'signin'])
+    expect(hrefs()).toEqual(['auth/start?via=google', 'auth/start?via=password', 'auth/start?via=signup'])
+    // Relative, so it works from any base; and links, never requests.
+    expect(hrefs().every((h) => !h.startsWith('/'))).toBe(true)
+  })
+
+  test("Google and the divider are both left out when Tidal doesn't offer Google", async () => {
     fetchAuthOptions.mockResolvedValue({ google: false })
     await show(out)
     expect(text()).not.toContain('Continue with Google')
-    expect(hrefs().length).toBe(2)
-    expect(hrefs().some((h) => h.endsWith('via=google'))).toBe(false)
+    expect(container.querySelector('.demo-or')).toBeNull()
+    expect(container.querySelector('svg')).toBeNull()
+    expect(hrefs()).toEqual(['auth/start?via=password', 'auth/start?via=signup'])
   })
 
-  test('a failed sign-in is said here, and a cancelled one shows nothing', async () => {
+  test('a failed sign-in is said in the card, above the buttons, and a cancelled one shows nothing', async () => {
     await show({ ...out, notice: "Signing in didn't finish. Try again." })
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Signing in didn't finish. Try again.")
+    const alert = container.querySelector('.demo-card [role="alert"]')
+    expect(alert?.textContent).toBe("Signing in didn't finish. Try again.")
+    expect(text().indexOf("Signing in didn't finish")).toBeLessThan(text().indexOf('Sign in with Tidal'))
     for (const root of roots.splice(0)) await act(async () => root.unmount())
     container.remove()
 
@@ -108,14 +125,16 @@ describe('the Tidal section in the sidebar', () => {
 })
 
 describe('the waiting card', () => {
-  test("a waiting account sees Tidal's own wording instead of the buttons, and the preview line", async () => {
+  test("a waiting account sees the heading and Tidal's own wording instead of the buttons, and the fine print", async () => {
     await show(waiting('Sam'))
+    expect(container.querySelector('.demo-card h3')?.textContent).toBe('Keep your own notes')
     expect(text()).toContain(
       'Thanks for signing up, Sam. New sign-ups require admin approval. You will be signed in automatically once your account has been approved. In the meantime, you can view the live preview.',
     )
     expect(text()).not.toContain('Sign in with Tidal')
     expect(hrefs().length).toBe(0)
-    expect(text()).toContain('Preview: nothing here is saved.')
+    expect(text()).toContain('Uses your Tidal account. Nothing here is saved.')
+    expect(text()).not.toContain('New here?')
     expect(fetchAuthOptions).not.toHaveBeenCalled()
   })
 
