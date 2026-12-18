@@ -35,6 +35,7 @@ import {
 import { Dropdown, MenuDivider, MenuItem, MenuLabel } from '../components/Popover'
 import { SummaryPanel, SummaryToggle, useSummaryRun } from '../components/SummaryPanel'
 import { Tags } from '../components/Tags'
+import { TestMeHeading, TestMeMenuItem, useTestMe } from '../components/TestMe'
 import { useAccount } from '../lib/account'
 import { DemoTopButton } from '../components/DemoSignIn'
 import { inDemo } from '../lib/demoMode'
@@ -197,6 +198,8 @@ function NoteEditor({
   const [summarySheet, setSummarySheet] = useState(false)
   // Only the admin has summaries (they use the server's own AI key), so for anyone else the panel is never open.
   const isAdmin = useAccount()?.role === 'admin'
+  // "Test me on this" opens Blank on this note; null hides it (see TestMe.tsx).
+  const testMe = useTestMe(note, lib.notebooks)
   const summaryOpen = isAdmin && !trashed && (narrow ? summarySheet : summaryPinned)
   const setSummaryOpen = narrow ? setSummarySheet : setSummaryPinned
   const toggleOutline = useCallback(() => {
@@ -838,6 +841,12 @@ function NoteEditor({
             }
             return (
               <>
+                {testMe && (
+                  <>
+                    <TestMeMenuItem href={testMe()} onSelect={close} />
+                    <MenuDivider />
+                  </>
+                )}
                 <MenuItem icon={<FileDown size={16} />} label="Download as Word (.docx)" onSelect={run(downloadWord)} />
                 <MenuItem icon={<Printer size={16} />} label="Print or save as PDF" onSelect={run(print)} />
                 <MenuDivider />
@@ -1072,14 +1081,12 @@ function NoteEditor({
               ) : (
                 <nav className="outline-list">
                   {outline.map((item) => (
-                    <button
-                      key={item.pos}
-                      type="button"
-                      className={`outline-item is-l${item.level}`}
-                      onClick={() => jumpTo(item)}
-                    >
-                      {item.text}
-                    </button>
+                    <div key={item.pos} className="outline-row">
+                      <button type="button" className={`outline-item is-l${item.level}`} onClick={() => jumpTo(item)}>
+                        {item.text}
+                      </button>
+                      {testMe && <TestMeHeading href={testMe(item.text)} heading={item.text} />}
+                    </div>
                   ))}
                 </nav>
               )}

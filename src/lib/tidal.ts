@@ -40,6 +40,8 @@ export interface TidalState {
   url: string | null
   /** The flashcards app's public address, for the Flashcards row. */
   flashcardsUrl?: string | null
+  /** Blank's public address, for "Test me on this". Missing when Blank is not set up in Tidal. */
+  blankUrl?: string | null
 }
 
 export interface TidalSnapshot {
@@ -146,4 +148,14 @@ export function flashcardsHref(data: TidalState | null, reachable: boolean, fold
   if (!data || !reachable || !data.flashcardsUrl || !/^https?:\/\//i.test(data.flashcardsUrl)) return null
   const deckId = data.subjects.find((s) => s.itemId === folderId)?.deckId
   return deckId ? `${data.flashcardsUrl}/#/deck/${deckId}` : null
+}
+
+/**
+ * Where "Test me on this" goes for a note, or for one heading of it: Blank's new topic, opened on that note. Null when
+ * Tidal is not answering right now or gave no address for Blank. Only a web address is ever linked.
+ */
+export function testMeHref(data: TidalState | null, reachable: boolean, noteId: string, heading?: string): string | null {
+  if (!data || !reachable || typeof data.blankUrl !== 'string' || !/^https?:\/\//i.test(data.blankUrl)) return null
+  const base = data.blankUrl.replace(/\/+$/, '')
+  return `${base}/new?notes=${encodeURIComponent(noteId)}${heading ? `&heading=${encodeURIComponent(heading)}` : ''}`
 }

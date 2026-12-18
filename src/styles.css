@@ -2368,6 +2368,47 @@ button.fc-row:hover {
   font-size: 13px;
 }
 
+/* "Test me on this" beside a heading: quiet until the row is pointed at or focused, always there on touch screens. */
+.outline-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.outline-row .outline-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.outline-test {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--ink-3);
+  opacity: 0;
+}
+
+.outline-row:hover .outline-test,
+.outline-row:focus-within .outline-test {
+  opacity: 1;
+}
+
+.outline-test:hover {
+  background: var(--press);
+  color: var(--ink);
+}
+
+@media (pointer: coarse) {
+  .outline-test {
+    width: 34px;
+    height: 34px;
+    opacity: 1;
+  }
+}
+
 /* ---------- Summary (shares the outline's column, and its sheet on phones) ---------- */
 
 .summary {
