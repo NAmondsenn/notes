@@ -841,14 +841,9 @@ function NoteEditor({
             }
             return (
               <>
-                {testMe && (
-                  <>
-                    <TestMeMenuItem href={testMe()} onSelect={close} />
-                    <MenuDivider />
-                  </>
-                )}
                 <MenuItem icon={<FileDown size={16} />} label="Download as Word (.docx)" onSelect={run(downloadWord)} />
                 <MenuItem icon={<Printer size={16} />} label="Print or save as PDF" onSelect={run(print)} />
+                {testMe && <TestMeMenuItem href={testMe()} onSelect={close} />}
                 <MenuDivider />
                 {trashed ? (
                   <>
