@@ -55,12 +55,13 @@ export interface Library extends State {
    * Called when a note is left: a draft goes, and a stored note with nothing in it (no title, text, picture,
    * drawing, tag or pin) is deleted for good, on every device, without passing through the Trash.
    */
-  leave(id: string): Promise<void>
+  leave(id: string, isOpen?: (id: string) => boolean): Promise<void>
   /**
-   * Deletes for good every stored note with nothing in it, the Trash's too, except those in `keep` and any touched
+   * Deletes for good every stored note with nothing in it, the Trash's too, except the open one (`isOpen`, asked again
+   * just before each delete) and any touched
    * in the last `minAgeMs` (another device may be about to write in it). Returns how many went.
    */
-  sweepBlank(keep: string[], minAgeMs?: number): Promise<number>
+  sweepBlank(isOpen: (id: string) => boolean, minAgeMs?: number): Promise<number>
   updateNote(id: string, patch: NotePatch): void
   saveContent(id: string, content: JSONContent, text: string): Promise<void>
   /** The note as it is now, which a render may not show yet. */
@@ -201,7 +202,8 @@ export function useLibrary(onError: (message: string) => void): Library {
       if (!note || drafts.has(id) || !isBlankMeta(note)) return false
       const doc = await store.getDoc(id)
       const now = findNote(id)
-      return now != null && isBlankMeta(now) && isBlankDoc(doc?.content) && !saving.has(id)
+      // A body that can't be found is not proof of nothing written: keep the note.
+      return now != null && doc != null && isBlankMeta(now) && isBlankDoc(doc.content) && !saving.has(id)
     }
 
     const self: Omit<Library, keyof State> = {
@@ -241,6 +243,8 @@ export function useLibrary(onError: (message: string) => void): Library {
         const gone = new Set(subtreeIds(ref.current.notebooks, id))
         if (!gone.size) return
         const moved: NoteMeta[] = []
+        // A draft in the folder has nothing to keep: it simply goes, and is never stored.
+        for (const n of ref.current.notes) if (gone.has(n.notebookId) && drafts.has(n.id)) dropDraft(n.id)
         const notes = ref.current.notes.map((n) => {
           if (!gone.has(n.notebookId) || n.trashedAt != null) return n
           const next = { ...n, trashedAt: now, updatedAt: now }
@@ -284,26 +288,28 @@ export function useLibrary(onError: (message: string) => void): Library {
 
       isDraft: (id: string) => drafts.has(id),
 
-      async leave(id: string) {
+      async leave(id: string, isOpen = () => false) {
         if (drafts.has(id)) {
-          dropDraft(id)
+          if (!isOpen(id)) dropDraft(id)
           return
         }
-        if (await storedBlank(id)) self.deleteForever([id])
+        // Gone back to meanwhile: it stays.
+        if ((await storedBlank(id)) && !isOpen(id)) self.deleteForever([id])
       },
 
-      async sweepBlank(keep: string[], minAgeMs = 10 * 60_000) {
-        const spared = new Set(keep)
+      async sweepBlank(isOpen: (id: string) => boolean, minAgeMs = 10 * 60_000) {
         const cutoff = Date.now() - minAgeMs
-        const gone: string[] = []
-        for (const note of ref.current.notes) {
-          if (spared.has(note.id) || note.updatedAt > cutoff || !isBlankMeta(note)) continue
-          if (await storedBlank(note.id)) gone.push(note.id)
+        let count = 0
+        for (const { id } of [...ref.current.notes]) {
+          const note = findNote(id)
+          if (!note || isOpen(id) || note.updatedAt > cutoff || !isBlankMeta(note)) continue
+          // Each one is checked and deleted on its own, so one opened or written in meanwhile is never caught up.
+          if ((await storedBlank(id)) && !isOpen(id)) {
+            self.deleteForever([id])
+            count++
+          }
         }
-        // Checked again: one opened meanwhile stays.
-        const still = gone.filter((id) => !spared.has(id) && findNote(id))
-        if (still.length) self.deleteForever(still)
-        return still.length
+        return count
       },
 
       updateNote(id: string, patch: NotePatch) {
@@ -360,10 +366,10 @@ export function useLibrary(onError: (message: string) => void): Library {
           return
         }
         if (isBlankMeta(current)) {
-          void storedBlank(id).then((blank) => {
-            if (blank) self.deleteForever([id])
-            else toTrash(id)
-          })
+          void storedBlank(id).then(
+            (blank) => (blank ? self.deleteForever([id]) : toTrash(id)),
+            () => toTrash(id),
+          )
           return
         }
         toTrash(id)
@@ -394,7 +400,10 @@ export function useLibrary(onError: (message: string) => void): Library {
           fresh = await read()
         } while (seen !== edits)
         // Drafts are not stored, so they are carried over.
-        const kept = ref.current.notes.filter((n) => drafts.has(n.id) && !fresh.notes.some((f) => f.id === n.id))
+        // So are notes whose first save is still being written.
+        const kept = ref.current.notes.filter(
+          (n) => (drafts.has(n.id) || saving.has(n.id)) && !fresh.notes.some((f) => f.id === n.id),
+        )
         commit({ ...fresh, notes: [...fresh.notes, ...kept] }, false)
       },
     }

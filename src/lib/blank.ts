@@ -11,7 +11,7 @@ const EMPTY_KINDS = new Set(['doc', 'paragraph', 'heading', 'text', 'hardBreak']
 export function isBlankDoc(content: JSONContent | string | null | undefined): boolean {
   if (content == null || content === '') return true
   if (typeof content === 'string') {
-    if (/<(img|svg|table|hr|iframe|video|math)\b/i.test(content)) return false
+    if (/<(img|svg|table|hr|iframe|video|audio|embed|object|canvas|math)\b/i.test(content)) return false
     return content.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim() === ''
   }
   const walk = (node: JSONContent): boolean => {

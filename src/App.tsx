@@ -37,6 +37,33 @@ function freshTab(): boolean | null {
   return tabFresh
 }
 
+const TAB_NOTE = 'notes.tab-current'
+
+/**
+ * The note this tab had open before it was reloaded, kept for the tab alone so a reload comes back to it. Read once,
+ * before this page writes its own.
+ */
+let tabNoteAtStart: string | null | undefined
+function tabNote(): string | null {
+  if (tabNoteAtStart === undefined) {
+    try {
+      tabNoteAtStart = sessionStorage.getItem(TAB_NOTE)
+    } catch {
+      tabNoteAtStart = null
+    }
+  }
+  return tabNoteAtStart
+}
+
+function rememberTabNote(id: string) {
+  tabNote()
+  try {
+    sessionStorage.setItem(TAB_NOTE, id)
+  } catch {
+    // Without it a reload starts on a new note.
+  }
+}
+
 interface Toast {
   id: number
   text: string
@@ -251,15 +278,22 @@ export default function App({ account, tidalUrl, demo }: AppProps) {
   useEffect(() => {
     if (!lib.ready || opened.current) return
     opened.current = true
-    const reloaded = freshTab() === false
     const latest = lib.notes.filter((n) => n.trashedAt == null).sort((a, b) => b.updatedAt - a.updatedAt)[0]
-    const last = current ?? latest
-    // Notes left blank before (by older versions, or on a tab that closed) go now, the Trash's too.
-    void lib.sweepBlank(reloaded && current ? [current.id] : [])
-    if (demo || (reloaded && current)) {
+    if (demo) {
       if (!current && latest) setCurrentId(latest.id)
       return
     }
+    // A reloaded tab goes back to its own open note (other tabs share folio.current).
+    const reloaded = freshTab() === false
+    const mine = reloaded ? tabNote() : null
+    const kept = mine ? lib.notes.find((n) => n.id === mine) : undefined
+    // Notes left blank before (by older versions, or on a tab that closed) go now, the Trash's too.
+    void lib.sweepBlank((id) => id === currentIdRef.current)
+    if (kept) {
+      setCurrentId(kept.id)
+      return
+    }
+    const last = current ?? latest
     const folder = last && last.trashedAt == null ? last.notebookId : lib.notebooks[0]?.id
     if (folder && lib.notebooks.some((nb) => nb.id === folder)) newNote(folder)
     else if (latest) setCurrentId(latest.id)
@@ -271,8 +305,10 @@ export default function App({ account, tidalUrl, demo }: AppProps) {
   useEffect(() => {
     const was = left.current
     left.current = currentId
-    if (was && was !== currentId) void lib.leave(was)
-  }, [currentId, lib])
+    if (currentId) rememberTabNote(currentId)
+    if (demo) return
+    if (was && was !== currentId) void lib.leave(was, (id) => id === currentIdRef.current)
+  }, [currentId, lib, demo, currentIdRef])
 
   /** Start a note from a built-in template, or from one of the notes in the Templates notebook. */
   const newFromTemplate = useEvent(async (id: string) => {

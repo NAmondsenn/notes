@@ -334,3 +334,62 @@ describe('kept summaries follow the library', () => {
     expect(kept('n1')).toBe(true)
   })
 })
+
+describe('drafts and blank notes', () => {
+  const stored = async () => (await mods.db.store.loadAll()).notes.map((n) => n.id).sort()
+
+  test('a draft is not stored until a title is typed, and goes when left blank', async () => {
+    const lib = await open([book('maths')])
+    const draft = await run(() => lib().createNote('maths', undefined, { draft: true }))
+    expect(lib().isDraft(draft.id)).toBe(true)
+    expect(await stored()).toEqual([])
+    await run(() => lib().updateNote(draft.id, { paper: 'lined' }))
+    expect(await stored()).toEqual([])
+    await act(async () => lib().leave(draft.id))
+    expect(lib().notes.find((n) => n.id === draft.id)).toBeUndefined()
+
+    const kept = await run(() => lib().createNote('maths', undefined, { draft: true }))
+    await run(() => lib().updateNote(kept.id, { title: 'Vectors' }))
+    expect(lib().isDraft(kept.id)).toBe(false)
+    expect(await stored()).toEqual([kept.id])
+  })
+
+  test('leaving a stored blank note deletes it for good, but not if it is open again', async () => {
+    const lib = await open([book('maths')], [note('a', 'maths', { title: '' }), note('b', 'maths', { title: '' })])
+    await act(async () => lib().leave('a'))
+    await act(async () => lib().leave('b', (id) => id === 'b'))
+    expect(await stored()).toEqual(['b'])
+    expect((await mods.db.store.loadAll()).notes.some((n) => n.trashedAt != null)).toBe(false)
+  })
+
+  test('the sweep spares the open note, written notes and notes with no stored body', async () => {
+    const lib = await open(
+      [book('maths')],
+      [note('blank', 'maths', { title: '' }), note('open', 'maths', { title: '' }), note('trashed', 'maths', { title: '', trashedAt: T }), note('written', 'maths')],
+    )
+    // A note whose body is missing is not proof of nothing written.
+    await mods.db.store.putNote(note('nobody', 'maths', { title: '' }))
+    await act(async () => lib().reload())
+    let count = 0
+    await act(async () => {
+      count = await lib().sweepBlank((id) => id === 'open', 0)
+    })
+    expect(count).toBe(2)
+    expect(await stored()).toEqual(['nobody', 'open', 'written'])
+  })
+
+  test('moving a blank note to the Trash deletes it for good', async () => {
+    const lib = await open([book('maths')], [note('a', 'maths', { title: '' })])
+    await run(() => lib().trashNote('a'))
+    for (let i = 0; i < 20 && (await stored()).length; i++) await act(async () => new Promise((r) => setTimeout(r, 5)))
+    expect(await stored()).toEqual([])
+  })
+
+  test('deleting a folder drops its draft without storing it', async () => {
+    const lib = await open([book('maths')])
+    const draft = await run(() => lib().createNote('maths', undefined, { draft: true }))
+    await run(() => lib().deleteNotebook('maths'))
+    expect(lib().notes.find((n) => n.id === draft.id)).toBeUndefined()
+    expect(await stored()).toEqual([])
+  })
+})
