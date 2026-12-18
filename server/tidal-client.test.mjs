@@ -221,3 +221,58 @@ test('a Tidal that does not answer rejects at the timeout', async () => {
   await assert.rejects(client.authOptions())
   silent.closeAllConnections()
 })
+
+test('ai posts the content with the key and the grant, and passes any answer on', async () => {
+  const rig = await setup()
+  const { body: signed } = await signIn(rig)
+  const sent = { tier: 'strong', maxTokens: 4096, content: [{ type: 'text', text: 'hello' }] }
+  const ok = await rig.client.ai(signed.grant, sent)
+  assert.deepEqual([ok.status, ok.body], [200, { text: 'A summary.' }])
+  const seen = rig.fake.aiSeen.at(-1)
+  assert.equal(seen.headers.authorization, `Bearer ${APP_KEY}`)
+  assert.equal(seen.headers['x-tidal-grant'], signed.grant)
+  assert.deepEqual(seen.json, sent)
+
+  rig.fake.aiHandler = (req, res) => {
+    res.writeHead(409, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'no_key' }))
+  }
+  const none = await rig.client.ai(signed.grant, sent)
+  assert.deepEqual([none.status, none.body], [409, { error: 'no_key' }])
+
+  const wrong = await rig.client.ai('not-a-grant', sent)
+  assert.deepEqual([wrong.status, wrong.body], [401, { error: 'unknown_grant' }])
+  rig.fake.endGrants(rig.added.id, 'revoked')
+  assert.equal(refusalOf(await rig.client.ai(signed.grant, sent)), 'revoked')
+})
+
+test('ai waits 95 seconds by default, a stop signal ends it, and no answer rejects', async () => {
+  const silent = http.createServer(() => {})
+  servers.push(silent)
+  await new Promise((resolve) => silent.listen(0, '127.0.0.1', resolve))
+  const url = `http://127.0.0.1:${silent.address().port}`
+  const body = { tier: 'strong', maxTokens: 10, content: [{ type: 'text', text: 'x' }] }
+
+  const timed = tidalClient({ url, appKey: APP_KEY, aiTimeoutMs: 150 })
+  await assert.rejects(timed.ai('g', body), (err) => err.name === 'TimeoutError')
+
+  // A stop signal ends the wait, whatever the timeout.
+  const stop = new AbortController()
+  const waiting = tidalClient({ url, appKey: APP_KEY, timeoutMs: 100 }).ai('g', body, { signal: stop.signal })
+  setTimeout(() => stop.abort(), 400)
+  await assert.rejects(waiting, (err) => err.name === 'AbortError')
+  silent.closeAllConnections()
+
+  const original = AbortSignal.timeout
+  const asked = []
+  AbortSignal.timeout = (ms) => (asked.push(ms), original.call(AbortSignal, 60_000))
+  try {
+    const fake = await startFakeTidal()
+    fakes.push(fake)
+    fake.addAccount()
+    await tidalClient({ url: fake.url, appKey: APP_KEY }).ai('g', body)
+  } finally {
+    AbortSignal.timeout = original
+  }
+  assert.deepEqual(asked, [95_000])
+})

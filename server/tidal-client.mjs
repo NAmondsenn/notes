@@ -7,12 +7,13 @@
 const REASONS = ['revoked', 'declined', 'deleted']
 
 /**
- * @param {{ url: string, appKey: string, timeoutMs?: number }} options `url` is Tidal over 127.0.0.1 (TIDAL_URL)
+ * @param {{ url: string, appKey: string, timeoutMs?: number, aiTimeoutMs?: number }} options `url` is Tidal over 127.0.0.1
+ *   (TIDAL_URL); `aiTimeoutMs` is how long an AI call may take (Tidal gives the provider 90 s; Cloudflare cuts a browser request at about 100 s, so 95 s is the longest worth waiting)
  */
-export function tidalClient({ url, appKey, timeoutMs = 10_000 }) {
+export function tidalClient({ url, appKey, timeoutMs = 10_000, aiTimeoutMs = 95_000 }) {
   const base = String(url).replace(/\/+$/, '')
 
-  async function call(method, path, { grant, body, key = true } = {}) {
+  async function call(method, path, { grant, body, key = true, timeout = timeoutMs, signal } = {}) {
     const headers = {}
     if (key) headers.Authorization = `Bearer ${appKey}`
     if (grant !== undefined) headers['X-Tidal-Grant'] = grant
@@ -21,7 +22,7 @@ export function tidalClient({ url, appKey, timeoutMs = 10_000 }) {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
     })
     // A reply that is not JSON (a proxy's error page) is still a reply: its status counts, its body is null.
     const text = await res.text()
@@ -42,6 +43,11 @@ export function tidalClient({ url, appKey, timeoutMs = 10_000 }) {
     timer: (grant, body) =>
       body == null ? call('GET', '/internal/timer?app=notes', { grant }) : call('POST', '/internal/timer', { grant, body: { ...body, app: 'notes' } }),
     reconcileNotes: (grant, body) => call('POST', '/internal/reconcile/notes', { grant, body }),
+    /**
+     * One AI call with the account's own key, which only Tidal holds: body { tier, maxTokens, content }. The answer is
+     * { text } or an error word; `signal` stops the wait (the person left).
+     */
+    ai: (grant, body, { signal } = {}) => call('POST', '/internal/ai', { grant, body, timeout: aiTimeoutMs, signal }),
     deletedAccounts: () => call('GET', '/internal/deleted-accounts'),
     /** Whether Tidal offers Google. Public, so it sends no key. */
     authOptions: () => call('GET', '/api/auth-options', { key: false }),

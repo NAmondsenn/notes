@@ -20,9 +20,7 @@
  *   NOTES_DIST      the built app to serve      (default: ../dist)
  *   PORT            port to listen on           (default: 8787)
  *   HOST            address to listen on        (default: 0.0.0.0)
- *   ANTHROPIC_API_KEY  this server's own Anthropic API key (optional); with it the admin's notes can be summarised, and each summary is kept as a file in NOTES_DATA/summaries
- *   NOTES_SUMMARY_MODEL  the model that makes summaries (default: claude-sonnet-5-5)
- *   NOTES_SUMMARY_TIMEOUT_MS  how long to wait for the AI provider (default: 90000)
+ * Summaries are made by Tidal with each account's own AI key (nothing to set here); each summary is kept as a file in NOTES_DATA/summaries
  *   NOTES_SUMMARY_UPLOAD_TIMEOUT_MS  how long the browser has to send its summary request (default: 60000)
  *   NOTES_PICTURE_LIMIT_BYTES     one account's pictures (default: 1 GiB)
  */
@@ -58,7 +56,6 @@ const DIST = config.distDir
 const DATA = config.dataDir
 const PORT = config.port
 const HOST = config.host
-const SUMMARY_TIMEOUT = config.summaryTimeoutMs
 const SUMMARY_UPLOAD_TIMEOUT = config.summaryUploadTimeoutMs
 
 const MAX_BODY = 32 * 1024 * 1024
@@ -124,8 +121,7 @@ try {
 const keyOf = (kind, id) => `${kind}:${id}`
 
 let summaryBusy = false
-// Summaries are made here, with this server's own key (summary-ai.mjs). 30 an hour reach the provider at most.
-const ai = summaryAi({ apiKey: config.anthropicKey, model: config.summaryModel, baseUrl: config.anthropicUrl })
+// Summaries are made by Tidal with the account's own AI key (summary-ai.mjs). 30 an hour are sent on at most for each account.
 const summaryLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 30 })
 
 const NOTE_ID_MAX = 200
@@ -162,12 +158,13 @@ async function readSummary(store, req, res) {
 }
 
 /**
- * Makes a summary of a note with the AI provider (see summary-ai.mjs) and keeps the result in its own file (see
- * store.summaryFile). Nothing from the request or the reply is ever logged, and the key never leaves this server
- * except to the provider. A failed request writes nothing, so an older summary survives.
+ * Makes a summary of a note by asking Tidal, which uses the account's own AI key (see summary-ai.mjs), and keeps the
+ * result in its own file (see store.summaryFile). Nothing from the request or the reply is ever logged, and the grant
+ * goes only to Tidal. A failed request writes nothing, so an older summary survives.
  */
-async function summary(store, req, res) {
-  if (!ai.enabled) return send(res, 404, { error: "Summaries aren't set up on this server." })
+async function summary(store, req, res, id, entry) {
+  if (!config.tidalUrl || !config.appKey || !entry.grant) return send(res, 404, { error: 'Tidal is not set up on this server.' })
+  const { grant } = entry
   // Checked before the body is read, so a bad request never has its body buffered.
   const about = summaryQuery(new URL(req.url ?? '/', 'http://notes').searchParams)
   if (!about) return send(res, 400, { error: 'Bad request.' })
@@ -175,12 +172,10 @@ async function summary(store, req, res) {
   if (summaryBusy) return send(res, 429, { error: 'A summary is already being made. Try again in a moment.' })
   summaryBusy = true
   const controller = new AbortController()
-  let timedOut = false
-  let timer
   // A browser that stalls partway through its upload must not hold the only slot. Destroying the
   // request with an error makes readBytes fail, and the finally below frees the slot.
   const uploadTimer = setTimeout(() => req.destroy(Object.assign(new Error('Upload too slow'), { status: 408 })), SUMMARY_UPLOAD_TIMEOUT)
-  // If the browser goes away before the answer is sent, stop waiting on the provider too.
+  // If the browser goes away before the answer is sent, stop waiting on Tidal too.
   res.on('close', () => {
     if (!res.writableFinished) controller.abort()
   })
@@ -201,27 +196,29 @@ async function summary(store, req, res) {
       throw err
     }
     clearTimeout(uploadTimer)
-    // Only a request that will reach the provider counts.
-    if (!summaryLimit.take('summary', Date.now())) {
+    // Only a request that will reach Tidal counts.
+    if (!summaryLimit.take(id, Date.now())) {
       return send(res, 429, { error: 'The limit of 30 summaries an hour has been reached. Try again later.' })
     }
-    // The clock starts once the upload is in, so a slow connection doesn't eat into the provider's time.
-    timer = setTimeout(() => {
-      timedOut = true
-      controller.abort()
-    }, SUMMARY_TIMEOUT)
-    let text
+    let made
     try {
-      text = await ai.summarise(note, controller.signal)
+      made = await ai.summarise({ grant, ...note, signal: controller.signal })
     } catch (err) {
+      // The browser went away: nobody is left to answer.
       if (res.destroyed) return
-      if (timedOut) return send(res, 504, { error: 'The AI provider took too long to make the summary. Try again, or with fewer pages.' })
-      if (err instanceof SummaryError) return send(res, err.status, { error: err.message })
       throw err
     } finally {
       note = null
     }
-    const stored = { noteId: about.noteId, text, textHash: about.textHash, at: Date.now(), read: about.read, total: about.total }
+    if (res.destroyed) return
+    if (!made.ok) {
+      if (made.ended) {
+        // The account may have signed in again while Tidal was answering: that answer is about the old grant.
+        if (accounts.get(id)?.grant === grant) await accounts.endAccount(id, made.ended)
+      }
+      return send(res, made.status, { error: made.error })
+    }
+    const stored = { noteId: about.noteId, text: made.summary, textHash: about.textHash, at: Date.now(), read: about.read, total: about.total }
     // A note deleted while its summary was being made must not leave a file behind.
     const deleted = () => store.index.get(keyOf('note', about.noteId))?.deleted === true
     if (!deleted()) {
@@ -231,7 +228,6 @@ async function summary(store, req, res) {
     return send(res, 200, stored)
   } finally {
     clearTimeout(uploadTimer)
-    clearTimeout(timer)
     summaryBusy = false
     // A request this size leaves a lot of garbage, and Node frees big buffers late. Collecting now keeps the
     // container's memory down. Only works when started with --expose-gc.
@@ -300,6 +296,7 @@ async function asset(store, req, res, id, { limit = null } = {}) {
 /* ---------- Signing in ---------- */
 
 const client = tidalClient({ url: config.tidalUrl, appKey: config.appKey })
+const ai = summaryAi({ tidal: client })
 let accounts
 let flow
 // Started below, once the server is up; a notebook changed before then is picked up by the first round.
@@ -469,9 +466,7 @@ async function api(req, res, route) {
   if (claimed !== undefined && claimed !== who.accountId) return send(res, 409, { error: 'account_changed' })
   if (entry.status === 'pending') return send(res, 403, { error: 'Your account is waiting for approval.' })
   if (entry.status !== 'approved') return send(res, 401, { error: 'Sign in first.' })
-  // Summaries are made with this server's own AI key, so they are the admin's alone.
   const admin = accounts.isAdmin(who.accountId)
-  if (route === '/summary' && !admin) return send(res, 403, { error: 'Summaries are only on the admin account.' })
 
   if (route === '/tidal') return timerProxy(req, res, who.accountId, entry)
   if (route === '/storage') {
@@ -499,7 +494,7 @@ async function api(req, res, route) {
     return send(res, reply.status, reply.text)
   }
   if (route.startsWith('/asset/')) return asset(store, req, res, route.slice('/asset/'.length), { limit: admin ? null : config.pictureLimitBytes })
-  return req.method === 'GET' ? readSummary(store, req, res) : summary(store, req, res)
+  return req.method === 'GET' ? readSummary(store, req, res) : summary(store, req, res, who.accountId, entry)
 }
 
 async function serveApp(req, res, pathname) {

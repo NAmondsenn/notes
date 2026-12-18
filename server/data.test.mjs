@@ -261,13 +261,15 @@ test('a waiting account reaches no data and gets no folder', async (t) => {
   assert.ok(!fs.existsSync(path.join(notes.dataDir, 'accounts', waiting.account.id)), 'no folder was made')
 })
 
-test("only the admin makes summaries, and another account's summary list is its own", async (t) => {
-  const notes = await withNotes(t, { ANTHROPIC_API_KEY: 'sk-ant-test-key', ANTHROPIC_API_URL: 'http://127.0.0.1:9' })
+test("any account makes summaries, and each account's summaries are its own", async (t) => {
+  const notes = await withNotes(t)
   const b = await newAccount(notes)
+  const admin = await signInAs(notes, tidal, ADMIN_ID)
   const query = 'note=n&hash=ab&read=0&total=0'
   const post = await api(notes, b.cookie, 'POST', `/summary?${query}`, { title: 't', text: 'x', images: [] })
-  assert.equal(post.status, 403)
-  assert.equal((await api(notes, b.cookie, 'GET', '/summary?note=n')).status, 403)
+  assert.equal(post.status, 200)
+  assert.equal((await api(notes, b.cookie, 'GET', '/summary?note=n')).status, 200)
+  assert.equal((await api(notes, admin, 'GET', '/summary?note=n')).status, 404, "not the admin's")
 })
 
 test("the admin's notes are not reached by another account, and the admin's session sees only his", async (t) => {

@@ -26,6 +26,7 @@ import {
   readPictures,
   requestSummary,
   summaryMessage,
+  ADD_KEY_MESSAGE,
 } from './summary'
 import type { NoteSummary } from './summary'
 import { RunFailure } from './summaryRuns'
@@ -130,6 +131,15 @@ describe('readPictures', () => {
 describe('summaryMessage', () => {
   test('401 is a sign-in problem', () => {
     expect(summaryMessage(401, 'whatever')).toMatch(/sign in/i)
+  })
+  test('409 with the server asking for the AI key says so', () => {
+    expect(ADD_KEY_MESSAGE).toBe('Add your AI key in Tidal.')
+    expect(summaryMessage(409, ADD_KEY_MESSAGE)).toBe(ADD_KEY_MESSAGE)
+    expect(summaryMessage(409, undefined)).not.toBe(ADD_KEY_MESSAGE)
+  })
+  test('524 (Cloudflare gave up waiting) says it took too long', () => {
+    expect(summaryMessage(524, undefined)).toBe('The AI provider took too long to make the summary. Try again, or with fewer pages.')
+    expect(summaryMessage(524, 'whatever')).toMatch(/too long/)
   })
   test('404 says summaries are not set up', () => {
     expect(summaryMessage(404, 'ignored')).toBe("Summaries aren't set up on this server.")

@@ -14,7 +14,6 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { startFakeTidal, APP_KEY } from './testing/fake-tidal.mjs'
 import { ADMIN_ID, startNotes, signInAs, api } from './testing/rig.mjs'
-import { startFakeAnthropic, TEST_API_KEY } from './testing/fake-anthropic.mjs'
 import { openAccounts } from './accounts.mjs'
 import { tidalClient } from './tidal-client.mjs'
 import { sweepDeletedAccounts, startDeletedSweep, DELETE_AFTER_MS } from './deleted.mjs'
@@ -706,51 +705,33 @@ test('/api/me waits at most 5 seconds for a check and then answers from what it 
   assert.ok(took >= 4_500 && took < 8_000, `waited ${took} ms`)
 })
 
-/* ---------- Summaries for the admin only ---------- */
+/* ---------- Summaries for every account ---------- */
 
-test('summaries are for the admin only', async (t) => {
-  const ai = await startFakeAnthropic()
-  t.after(() => ai.close())
+test('summaries are for every signed-in account, each with its own folder, and are asked of Tidal with that account\'s grant', async (t) => {
   const tidal = await startFakeTidal()
   t.after(() => tidal.close())
   tidal.addAccount({ id: ADMIN_ID, username: 'nathaniel', role: 'admin' })
-  const notes = await startNotes({ ANTHROPIC_API_KEY: TEST_API_KEY, ANTHROPIC_API_URL: ai.url }, { tidal })
+  const notes = await startNotes({}, { tidal })
   t.after(() => notes.stop())
   const user = tidal.addAccount()
   const other = await signInAs(notes, tidal, user.id)
   const query = '?note=n1&hash=abcd1234&read=0&total=0'
-  const refused = { error: 'Summaries are only on the admin account.' }
 
+  assert.equal((await api(notes, other, 'GET', '/summary?note=n1')).status, 404, 'none yet, and no refusal')
   const post = await api(notes, other, 'POST', `/summary${query}`, { title: 'Cells', text: 'text', images: [] })
-  assert.equal(post.status, 403)
-  assert.deepEqual(post.json, refused)
-  const get = await api(notes, other, 'GET', '/summary?note=n1')
-  assert.equal(get.status, 403)
-  assert.deepEqual(get.json, refused)
-  // Before the body is read: a body that is not JSON is a 403, not a 415, and a huge stated length is not a 413.
-  const odd = await new Promise((resolve, reject) => {
-    const req = http.request(
-      `${notes.base}/api/summary${query}`,
-      { method: 'POST', headers: { Cookie: other, 'Content-Type': 'text/plain', 'Content-Length': String(50 * 1024 * 1024) } },
-      (res) => {
-        resolve(res.statusCode)
-        req.destroy()
-      },
-    )
-    req.on('error', (err) => (err.code === 'ECONNRESET' ? null : reject(err)))
-    req.write('x')
-  })
-  assert.equal(odd, 403)
-  assert.equal(ai.seen.length, 0, 'the provider was never asked')
+  assert.equal(post.status, 200)
+  assert.equal(tidal.aiSeen.length, 1)
+  assert.equal(tidal.aiSeen[0].accountId, user.id)
+  assert.equal(tidal.aiSeen[0].headers['x-tidal-grant'], tidal.grantsOf(user.id).at(-1))
+  assert.equal((await api(notes, other, 'GET', '/summary?note=n1')).json.text, 'A summary.')
+  assert.ok(fs.existsSync(path.join(notes.dataDir, 'accounts', user.id, 'summaries')))
 
-  // The admin's goes through, with this server's key.
   const admin = await signInAs(notes, tidal, ADMIN_ID)
-  const ok = await api(notes, admin, 'POST', `/summary${query}`, { title: 'Cells', text: 'text', images: [] })
-  assert.equal(ok.status, 200)
-  assert.equal(ai.seen.length, 1)
-  assert.equal(ai.seen[0].headers['x-api-key'], TEST_API_KEY)
-  assert.equal(ai.seen[0].url, '/v1/messages')
-  assert.ok(fs.existsSync(path.join(notes.dataDir, 'accounts', ADMIN_ID, 'summaries')))
+  assert.equal((await api(notes, admin, 'POST', `/summary${query}`, { title: 'Cells', text: 'text', images: [] })).status, 200)
+  assert.equal(tidal.aiSeen[1].accountId, ADMIN_ID)
   assert.equal((await api(notes, admin, 'GET', '/summary?note=n1')).status, 200)
-  assert.ok(!fs.existsSync(path.join(notes.dataDir, 'accounts', user.id, 'summaries')), 'the other account has no summaries')
+
+  // Nobody signed in has none.
+  assert.equal((await api(notes, null, 'POST', `/summary${query}`, { text: 'x' })).status, 401)
+  assert.equal(tidal.aiSeen.length, 2)
 })

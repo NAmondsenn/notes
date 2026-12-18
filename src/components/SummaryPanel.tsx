@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from '@tiptap/core'
 import { Sparkles, X } from 'lucide-react'
-import { useAccount } from '../lib/account'
+import { useAccount, useTidalUrl } from '../lib/account'
 import type { Library } from '../lib/library'
 import { useSyncState } from '../lib/sync'
-import { cachedSummary, collectImages, hasPictures, hashText, loadSummary, requestSummary } from '../lib/summary'
+import { ADD_KEY_MESSAGE, cachedSummary, collectImages, hasPictures, hashText, loadSummary, requestSummary } from '../lib/summary'
 import type { NoteSummary } from '../lib/summary'
 import { RunFailure, dismissFailure, getRunState, startRun, subscribe } from '../lib/summaryRuns'
 import type { NoteMeta } from '../lib/types'
@@ -24,9 +24,9 @@ function useOnline(): boolean {
   )
 }
 
-/** The button that opens the panel: summaries are the admin's, so nobody else sees it. */
+/** The button that opens the panel: every signed-in account has summaries (with its own AI key in Tidal); the demo has none. */
 export function SummaryToggle({ open, onClick }: { open: boolean; onClick: () => void }) {
-  if (useAccount()?.role !== 'admin') return null
+  if (!useAccount()) return null
   return (
     <button type="button" className={cx('icon-btn', open && 'is-active')} aria-label="Summary" aria-pressed={open} title="Summary" onClick={onClick}>
       <Sparkles size={18} />
@@ -148,6 +148,7 @@ export function SummaryPanel({
 }) {
   const sync = useSyncState()
   const online = useOnline()
+  const tidalUrl = useTidalUrl()
   const { summary, status } = useStoredSummary(note.id, run.finished, online, sync === 'syncing' || sync === 'synced', run.made)
   const outOfDate = summary != null && hashText(note.text) !== summary.textHash
   const reason = whyNot(note, editor, sync, online)
@@ -177,7 +178,17 @@ export function SummaryPanel({
         </div>
         {run.error && (
           <div className="summary-error" role="alert">
-            <p>{run.error}</p>
+            <p>
+              {run.error}
+              {run.error === ADD_KEY_MESSAGE && tidalUrl && (
+                <>
+                  {' '}
+                  <a href={`${tidalUrl.replace(/\/+$/, '')}/settings`} target="_blank" rel="noreferrer">
+                    Open Tidal settings
+                  </a>
+                </>
+              )}
+            </p>
             <button type="button" className="icon-btn" aria-label="Dismiss message" onClick={dismiss}>
               <X size={14} />
             </button>

@@ -576,6 +576,13 @@ export function useAccount(): Account | null {
   return useContext(AccountContext)
 }
 
+/** Where Tidal is, for links to its pages ('' when this server doesn't say). */
+export const TidalUrlContext = createContext<string>('')
+
+export function useTidalUrl(): string {
+  return useContext(TidalUrlContext)
+}
+
 /* ---------- Starting up ---------- */
 
 export type Boot =

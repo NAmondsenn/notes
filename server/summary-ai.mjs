@@ -1,20 +1,15 @@
 /**
- * AI summaries of a note, made by this server with its own Anthropic API key (ANTHROPIC_API_KEY). Nothing here
- * depends on another app: the note goes from this server to the Anthropic Messages API and the answer comes back.
+ * AI summaries of a note, made by Tidal with the account's own AI key. This server never holds a key: the note goes to
+ * Tidal (POST /internal/ai, as Notes, with the account's grant) and the summary comes back.
  *
- * The request is checked first (readSummaryRequest), then sent (summaryAi(...).summarise). Every failure is a
- * SummaryError whose message is meant for the person asking. Nothing from the note, the key or the provider's reply
- * is ever logged: only the provider's status code, or the kind of error when it can't be reached.
+ * The request is checked first (readSummaryRequest), then sent (summaryAi(...).summarise). Every failure is an answer
+ * whose message is meant for the person asking. Nothing from the note or Tidal's reply is ever logged: only Tidal's
+ * status code, or the kind of error when it can't be reached.
  */
 
-/** The model a summary uses unless NOTES_SUMMARY_MODEL names another. It reads pictures and handwriting. */
-export const DEFAULT_SUMMARY_MODEL = 'claude-sonnet-5-5'
-export const DEFAULT_API_URL = 'https://api.anthropic.com'
-const API_VERSION = '2026-10-21'
+import { refusalOf } from './tidal-client.mjs'
+
 const MAX_TOKENS = 4096
-const EFFORT = 'low'
-/** A summary is a few pages of text; a reply bigger than this is not one. */
-const MAX_REPLY = 1024 * 1024
 
 /** What one request may hold. */
 export const LIMITS = {
@@ -85,7 +80,7 @@ function checkImages(images) {
 
 /**
  * The note to summarise, from the request body (JSON bytes: { title, text, images: [{ mime, base64 }] }). Returns
- * { prompt, closing, images }; throws a SummaryError (400) when any part is not valid or there is nothing to summarise.
+ * { title, text, images }; throws a SummaryError (400) when any part is not valid or there is nothing to summarise.
  */
 export function readSummaryRequest(bytes) {
   let b
@@ -99,116 +94,86 @@ export function readSummaryRequest(bytes) {
   const text = textField(b.text, 'Note text', LIMITS.text)
   const images = checkImages(b.images)
   if (!text && !images.length) fail(400, 'Nothing to summarise.')
-  // The closing tag comes after the pictures, so what is written in a picture is inside the note too.
-  return {
-    prompt: `${SUMMARY_PROMPT}\n\n<note>\n${defang((title ? `Title: ${title}\n\n` : '') + text)}`,
-    closing: '\n</note>',
-    images,
-  }
-}
-
-/** The reply's body as text, refused past MAX_REPLY bytes. */
-async function replyText(resp) {
-  const declared = Number(resp.headers.get('content-length'))
-  if (declared > MAX_REPLY) {
-    await resp.body?.cancel().catch(() => {})
-    fail(502, 'The AI provider sent a reply this server could not read.')
-  }
-  const parts = []
-  let size = 0
-  for await (const part of resp.body ?? []) {
-    size += part.length
-    if (size > MAX_REPLY) fail(502, 'The AI provider sent a reply this server could not read.')
-    parts.push(part)
-  }
-  return Buffer.concat(parts).toString('utf8')
+  return { title, text, images }
 }
 
 /**
- * The Messages API request for one note, as pieces of JSON text. With no pictures the note is one plain string. With
- * pictures the text comes first, then each picture, then the closing tag, so what is written in a picture is inside
- * the note. The pictures' base64 (up to 10 MB) is never joined into one big string or copied whole: each piece is
- * turned into bytes only as it is sent (see sendable).
+ * What Tidal is asked, as the parts of one message. The note is inside <note> tags: with no pictures one text part; with
+ * pictures the text comes first, then each picture, then the closing tag, so what is written in a picture is inside the
+ * note too.
  */
-function requestPieces(model, { prompt, closing, images }) {
-  // Thinking is left to the model (adaptive); low effort keeps a summary quick.
-  const settings = { model, max_tokens: MAX_TOKENS, output_config: { effort: EFFORT } }
-  if (!images.length) return [JSON.stringify({ ...settings, messages: [{ role: 'user', content: prompt + closing }] })]
-  const head = JSON.stringify(settings).slice(0, -1)
-  const pieces = [`${head},"messages":[{"role":"user","content":[${JSON.stringify({ type: 'text', text: prompt })}`]
-  for (const img of images) {
-    // The base64 was checked to hold only base64 characters, so it goes into the JSON string as it is.
-    pieces.push(`,{"type":"image","source":{"type":"base64","media_type":${JSON.stringify(img.mime)},"data":"`, img.base64, '"}}')
-  }
-  pieces.push(`,${JSON.stringify({ type: 'text', text: closing })}]}]}`)
-  return pieces
+function contentOf({ title, text, images }) {
+  const prompt = `${SUMMARY_PROMPT}\n\n<note>\n${defang((title ? `Title: ${title}\n\n` : '') + text)}`
+  if (!images.length) return [{ type: 'text', text: `${prompt}\n</note>` }]
+  return [
+    { type: 'text', text: prompt },
+    ...images.map((img) => ({ type: 'image', mediaType: img.mime, data: img.base64 })),
+    { type: 'text', text: '\n</note>' },
+  ]
 }
 
-/** The pieces as a request body that fetch sends with its length, one piece at a time; each is let go once sent. */
-function sendable(pieces) {
-  const length = pieces.reduce((total, piece) => total + Buffer.byteLength(piece), 0)
-  let next = 0
-  const stream = new ReadableStream({
-    pull(controller) {
-      if (next === pieces.length) return controller.close()
-      controller.enqueue(Buffer.from(pieces[next]))
-      pieces[next++] = null
-    },
-  })
-  return { stream, length }
+const TOO_LONG = 'The summary was cut off before the end, so it was not kept. Try again, or with a shorter note.'
+const NO_TIDAL = 'Tidal can’t be reached right now.'
+/** The only wordings of Tidal's own that are passed on for a provider failure; anything else is the last one. */
+const PROVIDER_WORDS = [
+  'Anthropic refused your AI key. Check it in Tidal.',
+  'Anthropic is busy. Try again in a minute.',
+  "Anthropic didn't answer properly.",
+]
+
+/** The answer for what Tidal said that was not a summary; every wording is meant for the person asking. */
+function failure({ status, body }) {
+  const error = body?.error
+  const no = (code, message) => ({ ok: false, status: code, error: message })
+  if (status === 409 && error === 'no_key') return no(409, 'Add your AI key in Tidal.')
+  if (status === 422 && error === 'refused') return no(422, "The AI provider couldn't summarise this note.")
+  if (status === 422 && error === 'too_long') return no(422, TOO_LONG)
+  if (status === 429 && error === 'busy') return no(429, "You've used your AI requests for this hour. Try again later.")
+  if (status === 502 && error === 'provider') {
+    const said = typeof body.message === 'string' ? body.message.trim() : ''
+    return no(502, PROVIDER_WORDS.includes(said) ? said : PROVIDER_WORDS[2])
+  }
+  // A 404 is an older Tidal that does not have the AI route yet: the same as not being set up.
+  if (status === 404 || (status === 503 && error === 'not_set_up')) return no(503, "AI isn't set up on this server.")
+  if (status === 504 && error === 'timeout') return no(504, 'The AI provider took too long to make the summary. Try again, or with fewer pages.')
+  // Tidal found the note too big: it is the same wording as the size limit here.
+  if (status === 413) return no(422, 'That note is too big to summarise.')
+  if (status === 400) return no(502, "Couldn't make a summary.")
+  // Anything else (a 401 or 403 for Notes' own grant, a 5xx, a page from a proxy) is Tidal not answering as it should.
+  return no(502, NO_TIDAL)
 }
 
 /**
- * The summariser for this server's settings: `apiKey` (an empty one means summaries are off), `model`, and `baseUrl`
- * (the Anthropic API; the tests point it at a stand-in).
+ * The summariser: `tidal` is the Tidal client (tidal-client.mjs).
  */
-export function summaryAi({ apiKey, model = DEFAULT_SUMMARY_MODEL, baseUrl = DEFAULT_API_URL }) {
-  const url = `${baseUrl.replace(/\/+$/, '')}/v1/messages`
+export function summaryAi({ tidal }) {
   return {
-    enabled: Boolean(apiKey),
     /**
-     * Sends one note (from readSummaryRequest) and returns the summary's text, trimmed. `signal` stops the call; a
-     * stopped call throws whatever fetch throws, and the caller decides what that means (timed out, or the browser left).
-     * The note's pictures are let go of once they are in the request, so only one copy is kept while it is sent.
+     * Asks Tidal to summarise one note (from readSummaryRequest) for the account that holds `grant`. Gives
+     * { ok: true, summary } (trimmed) or { ok: false, status, error }, where `ended` names the reason when Tidal has ended
+     * the grant for good (revoked, declined or deleted), so the caller can sign the account out. `signal` stops the wait;
+     * a stopped call throws whatever fetch throws, and the caller decides what that means (the browser left).
+     * `images` is emptied once the request is built, so the caller's list of pictures is not kept alive while Tidal works.
      */
-    async summarise(note, signal) {
-      const body = sendable(requestPieces(model, note))
-      note.images = []
-      let resp
+    async summarise({ grant, title, text, images, signal }) {
+      const content = contentOf({ title, text, images })
+      images.length = 0
+      let reply
       try {
-        resp = await fetch(url, {
-          method: 'POST',
-          // The length is given, so the body goes as one request of known size rather than in chunks.
-          headers: { 'content-type': 'application/json', 'content-length': String(body.length), 'x-api-key': apiKey, 'anthropic-version': API_VERSION },
-          body: body.stream,
-          duplex: 'half',
-          signal,
-        })
+        reply = await tidal.ai(grant, { tier: 'strong', maxTokens: MAX_TOKENS, content }, { signal })
       } catch (err) {
         if (signal?.aborted) throw err
+        // 504 is Tidal not answering within the time; anything else is not reaching it at all.
         // The kind of error only: the error itself carries the address and the cause.
         console.error('AI request failed:', err?.name)
-        fail(502, 'Could not reach the AI provider. Try again.')
+        return err?.name === 'TimeoutError' ? failure({ status: 504, body: { error: 'timeout' } }) : { ok: false, status: 502, error: NO_TIDAL }
       }
-      if (!resp.ok) {
-        console.warn(`Anthropic API ${resp.status}`)
-        await resp.body?.cancel().catch(() => {})
-        fail(502, `Anthropic API: ${resp.status}`)
-      }
-      let data
-      try {
-        data = JSON.parse(await replyText(resp))
-      } catch (err) {
-        if (err instanceof SummaryError || signal?.aborted) throw err
-        fail(502, 'The AI provider sent a reply this server could not read.')
-      }
-      if (data?.stop_reason === 'refusal') fail(502, "The AI provider couldn't summarise this note.")
-      // A cut-off summary would read as if it were whole, so it is never passed on.
-      if (data?.stop_reason === 'max_tokens') fail(502, 'The summary was cut off before the end, so it was not kept. Try again, or with a shorter note.')
-      // Thinking blocks may come before the answer, and the answer may be split over several text blocks.
-      const text = (Array.isArray(data?.content) ? data.content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('') : '').trim()
-      if (!text) fail(502, 'The AI provider sent back no summary. Try again.')
-      return text
+      const ended = refusalOf(reply)
+      if (ended) return { ok: false, status: 401, error: 'Sign in first.', ended }
+      if (reply.status === 200 && typeof reply.body?.text === 'string' && reply.body.text.trim()) return { ok: true, summary: reply.body.text.trim() }
+      if (reply.status === 200) return { ok: false, status: 502, error: 'The AI provider sent back no summary. Try again.' }
+      console.warn(`Tidal AI ${reply.status}`)
+      return failure(reply)
     },
   }
 }

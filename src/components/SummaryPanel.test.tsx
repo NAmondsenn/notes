@@ -438,6 +438,56 @@ describe('SummaryPanel', () => {
   })
 })
 
+describe('SummaryPanel with no AI key in Tidal', () => {
+  const askWith = async (tidalUrl: string) => {
+    const { TidalUrlContext } = await import('../lib/account')
+    await act(async () =>
+      root.render(
+        createElement(
+          TidalUrlContext.Provider,
+          { value: tidalUrl },
+          createElement(Open, { id: 'a', epoch: 0, shown: true }),
+        ),
+      ),
+    )
+    await settle()
+    await press('Summarise')
+    await settle()
+    await act(async () => server.posts[0].release(json(409, { error: 'Add your AI key in Tidal.' })))
+    await settle()
+  }
+
+  test('a 409 shows the words and a link to Tidal settings', async () => {
+    await askWith('https://tidal.example')
+    const alert = host.querySelector('[role="alert"]')!
+    expect(alert.textContent).toContain('Add your AI key in Tidal.')
+    const link = alert.querySelector('a')!
+    expect(link.getAttribute('href')).toBe('https://tidal.example/settings')
+    expect(link.getAttribute('target')).toBe('_blank')
+  })
+
+  test('with no Tidal address the words show and there is no link', async () => {
+    await askWith('')
+    const alert = host.querySelector('[role="alert"]')!
+    expect(alert.textContent).toContain('Add your AI key in Tidal.')
+    expect(alert.querySelector('a')).toBeNull()
+  })
+
+  test('another failure has no link', async () => {
+    const { TidalUrlContext } = await import('../lib/account')
+    await act(async () =>
+      root.render(createElement(TidalUrlContext.Provider, { value: 'https://tidal.example' }, createElement(Open, { id: 'a', epoch: 0, shown: true }))),
+    )
+    await settle()
+    await press('Summarise')
+    await settle()
+    await act(async () => server.posts[0].release(json(429, { error: 'Anthropic is busy. Try again in a minute.' })))
+    await settle()
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain('Anthropic is busy')
+    expect(host.querySelector('[role="alert"] a')).toBeNull()
+  })
+})
+
 describe('SummaryToggle', () => {
   const who = (role: 'admin' | 'user') => ({ id: 'acc1', username: 'u', displayName: 'U', status: 'approved' as const, role })
   const showToggle = async (role: 'admin' | 'user' | null) => {
@@ -449,13 +499,13 @@ describe('SummaryToggle', () => {
     )
   }
 
-  test('the Summary button shows only for the admin', async () => {
+  test('the Summary button shows for every signed-in account, and not for the demo', async () => {
     await showToggle('user')
-    expect(host.querySelectorAll('[aria-label="Summary"]')).toHaveLength(0)
-    await showToggle(null)
-    expect(host.querySelectorAll('[aria-label="Summary"]')).toHaveLength(0)
+    expect(host.querySelectorAll('[aria-label="Summary"]')).toHaveLength(1)
     await showToggle('admin')
     expect(host.querySelectorAll('[aria-label="Summary"]')).toHaveLength(1)
+    await showToggle(null)
+    expect(host.querySelectorAll('[aria-label="Summary"]')).toHaveLength(0)
   })
 
   test('it reports being open and passes the press on', async () => {

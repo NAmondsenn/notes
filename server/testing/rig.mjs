@@ -140,10 +140,6 @@ export async function startNotes(env = {}, { tidal, dir, nodeArgs = [] } = {}) {
     TIDAL_PUBLIC_URL: 'http://tidal.test',
     TIDAL_APP_KEY: APP_KEY,
     TIDAL_ADMIN_ACCOUNT_ID: ADMIN_ID,
-    // Summaries are off unless a test turns them on, and never reach the real Anthropic API from here.
-    ANTHROPIC_API_KEY: undefined,
-    ANTHROPIC_API_URL: 'http://127.0.0.1:9',
-    NOTES_SUMMARY_MODEL: undefined,
     NOTES_DATA: dataDir,
     NOTES_DIST: distDir,
     PORT: String(port),
