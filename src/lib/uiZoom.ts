@@ -51,3 +51,19 @@ export function fitScale(room: number, shrink: boolean, grow = 1, current = 1, s
   if (!shrink) return 1
   return Math.round(Math.min(1, Math.max(0.2, natural)) * 1000) / 1000
 }
+
+/** The page zoom's steps, as Word has them, for the - and + buttons in the top bar. */
+export const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
+
+/** A kept zoom, made safe: anything unreadable is 100%, anything else within the steps. */
+export function clampZoom(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 1
+  return Math.min(ZOOM_STEPS[ZOOM_STEPS.length - 1], Math.max(ZOOM_STEPS[0], value))
+}
+
+/** The next step in or out from `zoom` (which may sit between steps). */
+export function stepZoom(zoom: number, direction: 1 | -1): number {
+  const z = clampZoom(zoom)
+  if (direction > 0) return ZOOM_STEPS.find((s) => s > z + 0.001) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1]
+  return [...ZOOM_STEPS].reverse().find((s) => s < z - 0.001) ?? ZOOM_STEPS[0]
+}

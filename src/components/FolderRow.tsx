@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Bookmark, ChevronRight, ExternalLink, FolderInput, FolderPlus, Layers, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Bookmark, ChevronRight, ExternalLink, Folder, FolderInput, FolderOpen, FolderPlus, Layers, Pencil, Plus, Trash2 } from 'lucide-react'
 import type { FolderDrag } from '../lib/folderDrag'
 import type { FolderNode } from '../lib/folders'
 import { NOTEBOOK_COLORS } from '../lib/library'
@@ -46,7 +46,7 @@ export function FolderRow({ node, depth, ctx }: { node: FolderNode; depth: numbe
   const flashcards = isTop ? ctx.flashcards(nb.id) : null
 
   return (
-    <section className={cx('nb', depth > 0 && 'is-sub', depth > INDENT_LEVELS && 'is-capped')}>
+    <section className={cx('nb', isTop ? 'is-top' : 'is-sub', depth > 0 && 'is-nested', depth > INDENT_LEVELS && 'is-capped')}>
       <div
         className={cx('row nb-row', drag.dropId === nb.id && 'is-drop', drag.dragging === nb.id && 'is-dragging')}
         {...(isTop ? {} : drag.folderSource(nb))}
@@ -54,7 +54,14 @@ export function FolderRow({ node, depth, ctx }: { node: FolderNode; depth: numbe
       >
         <button type="button" className="row-main" aria-expanded={open} onClick={() => ctx.onToggle(nb.id)}>
           <ChevronRight size={14} className={cx('chev', open && 'is-open')} />
-          <span className="dot" style={{ background: nb.color }} />
+          {/* A subject has its colour dot; a subfolder is drawn as a folder, so the two can't be mistaken. */}
+          {isTop ? (
+            <span className="dot" style={{ background: nb.color }} />
+          ) : open ? (
+            <FolderOpen size={15} className="sub-icon" style={{ color: nb.color }} />
+          ) : (
+            <Folder size={15} className="sub-icon" style={{ color: nb.color }} />
+          )}
           <span className="row-title" title={nb.name}>
             {nb.name}
           </span>

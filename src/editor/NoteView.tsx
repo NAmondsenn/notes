@@ -13,6 +13,7 @@ import {
 import { flushSync } from 'react-dom'
 import { EditorContent, useEditor, type Editor, type JSONContent } from '@tiptap/react'
 import type { Node as PMNode } from '@tiptap/pm/model'
+import { Selection } from '@tiptap/pm/state'
 import {
   ChevronRight,
   Copy,
@@ -22,11 +23,14 @@ import {
   Files,
   FolderInput,
   ListTree,
+  Minus,
   PanelLeft,
   Pin,
   PinOff,
+  Plus,
   Printer,
   RotateCcw,
+  Search,
   Trash2,
   X,
   ZoomIn,
@@ -63,7 +67,7 @@ import { DrawBar } from '../ink/DrawBar'
 import { overlayPictures } from '../ink/export'
 import { overlayOf } from '../ink/extension'
 import { InkLayer, type EditRequest, type InkState } from '../ink/InkLayer'
-import { fitScale, growSlack, isWideScreen, WIDE_QUERY, WIDE_ZOOM } from '../lib/uiZoom'
+import { clampZoom, fitScale, growSlack, isWideScreen, stepZoom, WIDE_QUERY, WIDE_ZOOM, ZOOM_STEPS } from '../lib/uiZoom'
 import { DEFAULT_DRAW, PAGE_WIDTH, type DrawSettings } from '../ink/model'
 
 const ImageEditor = lazy(() => import('../ink/ImageEditor'))
@@ -102,6 +106,8 @@ export interface NoteViewProps {
   /** A key fact to show once the note is open, by its place in the note (from the Key facts page). */
   revealFact?: number | null
   onRevealed?: () => void
+  /** Takes the place in the top bar for Tidal's button. */
+  tidalSlot?: (el: HTMLElement | null) => void
 }
 
 const PAPERS: { id: Paper | null; label: string }[] = [
@@ -148,7 +154,9 @@ export function NoteView(props: NoteViewProps) {
           <button type="button" className="icon-btn" aria-label="Show or hide sidebar" onClick={props.onToggleSidebar}>
             <PanelLeft size={18} />
           </button>
+          <span className="topbar-gap" />
           <DemoTopButton />
+          <div className="topbar-tidal" ref={props.tidalSlot} />
         </header>
         <div className="workspace">
           {state === 'failed' ? (
@@ -183,6 +191,7 @@ function NoteEditor({
   notify,
   revealFact,
   onRevealed,
+  tidalSlot,
 }: NoteViewProps & { body: { current: JSONContent | string } }) {
   const trashed = note.trashedAt != null
   const [saving, setSaving] = useState(false)
@@ -388,7 +397,10 @@ function NoteEditor({
   const fit = useFitScale(canvasEl, fixed)
   // On a small screen the page can be switched between fitting the width and full size.
   const [fullSize, setFullSize] = useState(false)
-  const scale = fullSize ? 1 : fit
+  // The page's own zoom, kept per device; phones have pinch-zoom instead.
+  const [savedZoom, setZoom] = useLocalState<number>('notes.zoom', 1)
+  const zoom = narrow ? 1 : clampZoom(savedZoom)
+  const scale = Math.round((fullSize ? 1 : fit) * zoom * 1000) / 1000
   const scaled = scale !== 1
 
   useLayoutEffect(() => {
@@ -782,8 +794,46 @@ function NoteEditor({
               {sheets.pages}
             </span>
           )}
-          {!trashed && <span className={cx('status-save', saving && 'is-saving')}>{inDemo() ? 'Preview' : saving ? 'Saving…' : 'Saved'}</span>}
+          {!trashed && (
+            <span className={cx('status-save', saving && 'is-saving')}>
+              {inDemo() ? 'Preview' : lib.isDraft(note.id) ? 'New' : saving ? 'Saving…' : 'Saved'}
+            </span>
+          )}
         </span>
+        <div className="topbar-tidal" ref={tidalSlot} />
+        {!narrow && (
+          <div className="zoom" role="group" aria-label="Page zoom">
+            <button
+              type="button"
+              className="zoom-btn"
+              aria-label="Zoom out"
+              title="Zoom out"
+              disabled={zoom <= ZOOM_STEPS[0]}
+              onClick={() => setZoom(stepZoom(zoom, -1))}
+            >
+              <Minus size={15} />
+            </button>
+            <button
+              type="button"
+              className="zoom-level"
+              title="Back to 100%"
+              aria-label={`Zoom ${Math.round(zoom * 100)}%, back to 100%`}
+              onClick={() => setZoom(1)}
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              className="zoom-btn"
+              aria-label="Zoom in"
+              title="Zoom in"
+              disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
+              onClick={() => setZoom(stepZoom(zoom, 1))}
+            >
+              <Plus size={15} />
+            </button>
+          </div>
+        )}
         {fixed && fit < 1 && (
           <button
             type="button"
@@ -841,6 +891,14 @@ function NoteEditor({
             }
             return (
               <>
+                {/* Find was keyboard-only (Ctrl+F), so phones couldn't reach it. */}
+                <MenuItem
+                  icon={<Search size={16} />}
+                  label="Find in note"
+                  hint={IS_MAC ? '⌘F' : 'Ctrl+F'}
+                  onSelect={run(() => setFinding((now) => ({ replace: false, token: (now?.token ?? 0) + 1 })))}
+                />
+                <MenuDivider />
                 <MenuItem icon={<FileDown size={16} />} label="Download as Word (.docx)" onSelect={run(downloadWord)} />
                 <MenuItem icon={<Printer size={16} />} label="Print or save as PDF" onSelect={run(print)} />
                 {testMe && <TestMeMenuItem href={testMe()} onSelect={close} />}
@@ -958,7 +1016,7 @@ function NoteEditor({
               notify={notify}
             />
           )}
-        <div className={cx('canvas', fixed && 'is-fixed')} ref={setCanvasEl}>
+        <div className={cx('canvas', fixed && 'is-fixed', zoom !== 1 && 'is-zoomed')} ref={setCanvasEl}>
           <div
             className="page-fit"
             style={scaled ? { width: PAGE_WIDTH * scale, height: pageHeight * scale } : undefined}
@@ -1000,7 +1058,13 @@ function NoteEditor({
                 if (e.nativeEvent.isComposing) return
                 if (e.key === 'Enter' || (e.key === 'ArrowDown' && !e.shiftKey)) {
                   e.preventDefault()
-                  editor?.commands.focus('start')
+                  // Straight away, not on the next frame as focus('start') does: keys typed quickly after Enter
+                  // would otherwise land in the title or be lost.
+                  if (editor && !editor.isDestroyed) {
+                    const { view } = editor
+                    view.dispatch(view.state.tr.setSelection(Selection.atStart(view.state.doc)).scrollIntoView())
+                    view.focus()
+                  }
                 } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && !trashed) {
                   // The same alignment shortcuts as in the text below.
                   const next = ({ KeyL: 'left', KeyE: 'center', KeyR: 'right' } as const)[e.code as 'KeyL']

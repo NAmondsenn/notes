@@ -345,7 +345,10 @@ export function Sidebar(props: SidebarProps) {
   return (
     <aside className="sidebar" aria-label="Folders">
       <div className="sb-head">
-        <span className="brand">Notes</span>
+        <span className="brand">
+          <img className="brand-mark" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={22} height={22} />
+          Notes
+        </span>
         <button
           type="button"
           className="icon-btn"

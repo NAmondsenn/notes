@@ -150,7 +150,7 @@ describe('the signed-out page is the app in demo mode', () => {
 })
 
 describe('account mode is not the demo', () => {
-  test('the top bar says Saved, not Preview', async () => {
+  test('the top bar says New (a fresh open starts on a new note), not Preview', async () => {
     const account = await import('./lib/account')
     const me = { id: '11111111-1111-4111-8111-111111111111', username: 'sam', displayName: 'Sam', status: 'approved' as const, role: 'user' as const }
     account.setDatabases({ notes: `folio:${me.id}`, assets: `folio-assets:${me.id}` }, me.id)
@@ -160,7 +160,7 @@ describe('account mode is not the demo', () => {
     root = createRoot(container)
     await act(async () => root!.render(createElement(App, { account: me, tidalUrl: null })))
     for (let i = 0; i < 60 && !container.querySelector('.topbar .status-save'); i++) await act(async () => new Promise((r) => setTimeout(r, 10)))
-    expect(container.querySelector('.topbar .status-save')?.textContent).toBe('Saved')
+    expect(container.querySelector('.topbar .status-save')?.textContent).toBe('New')
     expect(container.querySelector('.topbar')?.textContent).not.toContain('Preview')
   })
 })

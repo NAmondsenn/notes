@@ -1,12 +1,13 @@
 import { readableAccent, toHex } from './color'
 
 export const ACCENTS = [
+  // The app icon's orange comes first and is what Notes starts in.
+  { label: 'Orange', value: '#e8590c' },
   { label: 'Blue', value: '#2f5bd7' },
   { label: 'Indigo', value: '#5a48d6' },
   { label: 'Purple', value: '#8b3fcf' },
   { label: 'Pink', value: '#cf3682' },
   { label: 'Red', value: '#cf3a30' },
-  { label: 'Orange', value: '#c8620a' },
   { label: 'Green', value: '#1f8f4e' },
   { label: 'Teal', value: '#0b859f' },
   { label: 'Graphite', value: '#55565c' },
