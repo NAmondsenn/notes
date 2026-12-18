@@ -178,7 +178,8 @@ async function summary(store, req, res, id, entry) {
   res.on('close', () => {
     if (!res.writableFinished) controller.abort()
   })
-  try {    if (!/^application\/json\s*(;|$)/i.test(String(req.headers['content-type'] ?? ''))) {
+  try {
+    if (!/^application\/json\s*(;|$)/i.test(String(req.headers['content-type'] ?? ''))) {
       return send(res, 415, { error: 'Send the summary request as JSON.' })
     }
     // A stated length over the limit gets a proper answer. A body sent in chunks has no length to

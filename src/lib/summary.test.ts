@@ -137,6 +137,10 @@ describe('summaryMessage', () => {
     expect(summaryMessage(409, ADD_KEY_MESSAGE)).toBe(ADD_KEY_MESSAGE)
     expect(summaryMessage(409, undefined)).not.toBe(ADD_KEY_MESSAGE)
   })
+  test('524 (Cloudflare gave up waiting) says it took too long', () => {
+    expect(summaryMessage(524, undefined)).toBe('The AI provider took too long to make the summary. Try again, or with fewer pages.')
+    expect(summaryMessage(524, 'whatever')).toMatch(/too long/)
+  })
   test('404 says summaries are not set up', () => {
     expect(summaryMessage(404, 'ignored')).toBe("Summaries aren't set up on this server.")
   })

@@ -435,7 +435,7 @@ test("summary: Tidal not being reached is a 502 \"Tidal can't be reached right n
     for (let i = 0; i < 2; i++) {
       const res = await notes.post(summaryBody({ title: 'QUOKKA-MARKER', images: [PNG] }))
       assert.equal(res.status, 502)
-      assert.equal(res.json.error, "Tidal can't be reached right now.")
+      assert.equal(res.json.error, "Tidal can’t be reached right now.")
     }
     await sleep(100)
     assert.match(notes.output(), /AI request failed: TypeError/)
@@ -457,15 +457,17 @@ test('summary: what Tidal answers is turned into the right status and words, and
     [409, { error: 'no_key' }, 409, KEY],
     [422, { error: 'refused' }, 422, "The AI provider couldn't summarise this note."],
     [422, { error: 'too_long' }, 422, 'The summary was cut off before the end, so it was not kept. Try again, or with a shorter note.'],
-    [429, { error: 'busy' }, 429, 'Anthropic is busy. Try again in a minute.'],
+    [429, { error: 'busy' }, 429, "You've used your AI requests for this hour. Try again later."],
+    [502, { error: 'provider', message: 'PROVIDER-SECRET words of its own' }, 502, "Anthropic didn't answer properly."],
+    [502, { error: 'provider', message: 'Anthropic is busy. Try again in a minute.' }, 502, 'Anthropic is busy. Try again in a minute.'],
     [502, { error: 'provider', message: 'Anthropic refused your AI key. Check it in Tidal.' }, 502, 'Anthropic refused your AI key. Check it in Tidal.'],
     [502, { error: 'provider' }, 502, "Anthropic didn't answer properly."],
     [503, { error: 'not_set_up' }, 503, "AI isn't set up on this server."],
     [504, { error: 'timeout' }, 504, 'The AI provider took too long to make the summary. Try again, or with fewer pages.'],
     [413, { error: 'too_large' }, 422, 'That note is too big to summarise.'],
     [400, { error: 'bad_request', message: 'PROVIDER-SECRET detail' }, 502, "Couldn't make a summary."],
-    [500, { error: 'PROVIDER-SECRET' }, 502, "Tidal can't be reached right now."],
-    [401, { error: 'unknown_grant' }, 502, "Tidal can't be reached right now."],
+    [500, { error: 'PROVIDER-SECRET' }, 502, "Tidal can’t be reached right now."],
+    [401, { error: 'unknown_grant' }, 502, "Tidal can’t be reached right now."],
   ]
   try {
     for (const [status, body, expectStatus, message] of cases) {
@@ -478,7 +480,7 @@ test('summary: what Tidal answers is turned into the right status and words, and
       res.writeHead(502, { 'Content-Type': 'text/html' })
       res.end('<html>PROVIDER-SECRET Bad gateway</html>')
     }
-    assert.deepEqual((await notes.post(summaryBody())).json, { error: "Tidal can't be reached right now." })
+    assert.deepEqual((await notes.post(summaryBody())).json, { error: "Tidal can’t be reached right now." })
     for (const empty of [{ text: '  \n' }, { text: 5 }, {}, { nope: true }]) {
       ai.handler = tidalError(200, empty)
       const res = await notes.post(summaryBody())
@@ -505,10 +507,15 @@ test('summary: a grant Tidal has ended signs the account out, as on the timer; a
   const notes = await startNotes({}, { as: user.id })
   try {
     assert.equal((await notes.post(summaryBody())).status, 200)
+    // A plain 401 unknown_grant is about Notes' grant, not the browser: it is a 502 and the account stays signed in.
+    ai.handler = tidalError(401, { error: 'unknown_grant' })
+    assert.equal((await notes.post(summaryBody())).status, 502)
+    ai.handler = reply('Still here.')
+    assert.equal((await notes.post(summaryBody())).status, 200, 'still signed in')
     tidal.endGrants(user.id, 'revoked')
     const res = await notes.post(summaryBody())
     assert.deepEqual([res.status, res.json], [401, { error: 'Sign in first.' }])
-    assert.equal(ai.seen.length, 1, 'nothing reached the AI after that')
+    assert.equal(ai.seen.length, 3, 'nothing reached the AI after that')
     const again = await notes.post(summaryBody())
     assert.equal(again.status, 401, 'signed out')
   } finally {

@@ -246,7 +246,7 @@ test('ai posts the content with the key and the grant, and passes any answer on'
   assert.equal(refusalOf(await rig.client.ai(signed.grant, sent)), 'revoked')
 })
 
-test('ai waits 150 seconds by default, a stop signal ends it, and no answer rejects', async () => {
+test('ai waits 95 seconds by default, a stop signal ends it, and no answer rejects', async () => {
   const silent = http.createServer(() => {})
   servers.push(silent)
   await new Promise((resolve) => silent.listen(0, '127.0.0.1', resolve))
@@ -274,5 +274,5 @@ test('ai waits 150 seconds by default, a stop signal ends it, and no answer reje
   } finally {
     AbortSignal.timeout = original
   }
-  assert.deepEqual(asked, [150_000])
+  assert.deepEqual(asked, [95_000])
 })

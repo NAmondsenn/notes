@@ -10,8 +10,6 @@
 import { refusalOf } from './tidal-client.mjs'
 
 const MAX_TOKENS = 4096
-/** Tidal's longest reply message that is passed on; it writes short ones. */
-const MAX_MESSAGE = 300
 
 /** What one request may hold. */
 export const LIMITS = {
@@ -115,7 +113,13 @@ function contentOf({ title, text, images }) {
 }
 
 const TOO_LONG = 'The summary was cut off before the end, so it was not kept. Try again, or with a shorter note.'
-const NO_TIDAL = "Tidal can't be reached right now."
+const NO_TIDAL = 'Tidal can’t be reached right now.'
+/** The only wordings of Tidal's own that are passed on for a provider failure; anything else is the last one. */
+const PROVIDER_WORDS = [
+  'Anthropic refused your AI key. Check it in Tidal.',
+  'Anthropic is busy. Try again in a minute.',
+  "Anthropic didn't answer properly.",
+]
 
 /** The answer for what Tidal said that was not a summary; every wording is meant for the person asking. */
 function failure({ status, body }) {
@@ -124,10 +128,10 @@ function failure({ status, body }) {
   if (status === 409 && error === 'no_key') return no(409, 'Add your AI key in Tidal.')
   if (status === 422 && error === 'refused') return no(422, "The AI provider couldn't summarise this note.")
   if (status === 422 && error === 'too_long') return no(422, TOO_LONG)
-  if (status === 429 && error === 'busy') return no(429, 'Anthropic is busy. Try again in a minute.')
+  if (status === 429 && error === 'busy') return no(429, "You've used your AI requests for this hour. Try again later.")
   if (status === 502 && error === 'provider') {
-    const said = typeof body.message === 'string' ? body.message.trim().slice(0, MAX_MESSAGE) : ''
-    return no(502, said || "Anthropic didn't answer properly.")
+    const said = typeof body.message === 'string' ? body.message.trim() : ''
+    return no(502, PROVIDER_WORDS.includes(said) ? said : PROVIDER_WORDS[2])
   }
   if (status === 503 && error === 'not_set_up') return no(503, "AI isn't set up on this server.")
   if (status === 504 && error === 'timeout') return no(504, 'The AI provider took too long to make the summary. Try again, or with fewer pages.')
@@ -148,7 +152,7 @@ export function summaryAi({ tidal }) {
      * { ok: true, summary } (trimmed) or { ok: false, status, error }, where `ended` names the reason when Tidal has ended
      * the grant for good (revoked, declined or deleted), so the caller can sign the account out. `signal` stops the wait;
      * a stopped call throws whatever fetch throws, and the caller decides what that means (the browser left).
-     * The note's pictures are let go of once they are in the request, so only one copy is kept while it is sent.
+     * `images` is emptied once the request is built, so the caller's list of pictures is not kept alive while Tidal works.
      */
     async summarise({ grant, title, text, images, signal }) {
       const content = contentOf({ title, text, images })

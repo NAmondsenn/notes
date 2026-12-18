@@ -8,9 +8,9 @@ const REASONS = ['revoked', 'declined', 'deleted']
 
 /**
  * @param {{ url: string, appKey: string, timeoutMs?: number, aiTimeoutMs?: number }} options `url` is Tidal over 127.0.0.1
- *   (TIDAL_URL); `aiTimeoutMs` is how long an AI call may take (Tidal gives the provider 120 s, so 150 s is the longest worth waiting)
+ *   (TIDAL_URL); `aiTimeoutMs` is how long an AI call may take (Tidal gives the provider 90 s; Cloudflare cuts a browser request at about 100 s, so 95 s is the longest worth waiting)
  */
-export function tidalClient({ url, appKey, timeoutMs = 10_000, aiTimeoutMs = 150_000 }) {
+export function tidalClient({ url, appKey, timeoutMs = 10_000, aiTimeoutMs = 95_000 }) {
   const base = String(url).replace(/\/+$/, '')
 
   async function call(method, path, { grant, body, key = true, timeout = timeoutMs, signal } = {}) {
