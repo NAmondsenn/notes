@@ -13,6 +13,7 @@ import {
 import { flushSync } from 'react-dom'
 import { EditorContent, useEditor, type Editor, type JSONContent } from '@tiptap/react'
 import type { Node as PMNode } from '@tiptap/pm/model'
+import { Selection } from '@tiptap/pm/state'
 import {
   ChevronRight,
   Copy,
@@ -29,6 +30,7 @@ import {
   Plus,
   Printer,
   RotateCcw,
+  Search,
   Trash2,
   X,
   ZoomIn,
@@ -886,6 +888,14 @@ function NoteEditor({
             }
             return (
               <>
+                {/* Find was keyboard-only (Ctrl+F), so phones couldn't reach it. */}
+                <MenuItem
+                  icon={<Search size={16} />}
+                  label="Find in note"
+                  hint={IS_MAC ? '⌘F' : 'Ctrl+F'}
+                  onSelect={run(() => setFinding((now) => ({ replace: false, token: (now?.token ?? 0) + 1 })))}
+                />
+                <MenuDivider />
                 <MenuItem icon={<FileDown size={16} />} label="Download as Word (.docx)" onSelect={run(downloadWord)} />
                 <MenuItem icon={<Printer size={16} />} label="Print or save as PDF" onSelect={run(print)} />
                 <MenuDivider />
@@ -1044,7 +1054,13 @@ function NoteEditor({
                 if (e.nativeEvent.isComposing) return
                 if (e.key === 'Enter' || (e.key === 'ArrowDown' && !e.shiftKey)) {
                   e.preventDefault()
-                  editor?.commands.focus('start')
+                  // Straight away, not on the next frame as focus('start') does: keys typed quickly after Enter
+                  // would otherwise land in the title or be lost.
+                  if (editor && !editor.isDestroyed) {
+                    const { view } = editor
+                    view.dispatch(view.state.tr.setSelection(Selection.atStart(view.state.doc)).scrollIntoView())
+                    view.focus()
+                  }
                 } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && !trashed) {
                   // The same alignment shortcuts as in the text below.
                   const next = ({ KeyL: 'left', KeyE: 'center', KeyR: 'right' } as const)[e.code as 'KeyL']
