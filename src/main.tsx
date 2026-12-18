@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
-import { AccountContext, boot } from './lib/account'
+import { AccountContext, TidalUrlContext, boot } from './lib/account'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { startDemo } from './lib/demo'
 import './fonts.css'
@@ -52,7 +52,9 @@ async function start() {
     <StrictMode>
       <ErrorBoundary>
         <AccountContext.Provider value={b.account}>
-          <App account={b.account} tidalUrl={b.tidalUrl} />
+          <TidalUrlContext.Provider value={b.tidalUrl ?? ''}>
+            <App account={b.account} tidalUrl={b.tidalUrl} />
+          </TidalUrlContext.Provider>
         </AccountContext.Provider>
       </ErrorBoundary>
     </StrictMode>,

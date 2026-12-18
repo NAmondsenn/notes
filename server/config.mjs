@@ -4,7 +4,6 @@
  */
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_SUMMARY_MODEL, DEFAULT_API_URL } from './summary-ai.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 
@@ -30,17 +29,6 @@ function positiveInteger(env, name, fallback) {
   return value
 }
 
-/**
- * Notes' own Anthropic key, trimmed; empty means summaries are off. A key with a space or a control character inside is
- * refused (the message names the setting, never the value).
- */
-function anthropicKey(env) {
-  const key = (env.ANTHROPIC_API_KEY ?? '').trim()
-  // eslint-disable-next-line no-control-regex
-  if (/[\s\x00-\x1f\x7f]/.test(key)) throw new Error('ANTHROPIC_API_KEY must not contain spaces or control characters. Check the line in the env file.')
-  return key
-}
-
 export function readConfig(env) {
   const adminId = env.TIDAL_ADMIN_ACCOUNT_ID ?? ''
   if (!adminId) throw new Error("Set TIDAL_ADMIN_ACCOUNT_ID to the admin's Tidal account id before starting the server.")
@@ -54,12 +42,6 @@ export function readConfig(env) {
     tidalPublicUrl: trimSlashes(env.TIDAL_PUBLIC_URL),
     appKey: keyFrom(env, 'TIDAL_APP_KEY'),
     adminId,
-    // Summaries are made with this server's own Anthropic key; without one they are off.
-    anthropicKey: anthropicKey(env),
-    summaryModel: env.NOTES_SUMMARY_MODEL || DEFAULT_SUMMARY_MODEL,
-    // Only the tests change this, to point at a stand-in for the Anthropic API.
-    anthropicUrl: trimSlashes(env.ANTHROPIC_API_URL) || DEFAULT_API_URL,
-    summaryTimeoutMs: positiveInteger(env, 'NOTES_SUMMARY_TIMEOUT_MS', 90_000),
     summaryUploadTimeoutMs: positiveInteger(env, 'NOTES_SUMMARY_UPLOAD_TIMEOUT_MS', 60_000),
     // One account's pictures, in bytes. A setting so that tests can use a small limit.
     pictureLimitBytes: positiveInteger(env, 'NOTES_PICTURE_LIMIT_BYTES', 1024 ** 3),

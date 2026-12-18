@@ -13,7 +13,7 @@ A clean, free word processor for organised notes. It runs in any modern browser,
 - **Word count** in the top bar. Highlight some text and it shows how many of the note's words are highlighted, as Word does ("12 of 340 words").
 - **Pages view**: the button in the top bar lays the note out as real A4 pages with Word's margins, with gaps between them and a *Page 2 of 5* readout. It is remembered on each device. A note with handwriting or free pictures is shown read-only while the view is on (see below).
 - **Key facts**: select a key term, a fact or a picture and press the bookmark button on the toolbar (⇧⌘K / Ctrl+Shift+K). It is underlined in the accent colour, a dot marks it in the margin, and a strip by the scroll bar shows where every key fact in the note is. Each subject has a *Key facts* page at the top of its folder in the sidebar, listing the key facts from all its notes and subfolders in the order the notes were written; choose one to jump to it in its note. Press the button again (or with the caret anywhere in a fact) to unmark it.
-- **AI summary** of a note, when the server has an Anthropic API key: a short, accurate summary that also reads the pictures and handwriting in the note. The server makes it itself with its own key (`ANTHROPIC_API_KEY`), and each summary is kept on the server apart from the note, marked *Out of date* once the text changes. Only the admin account has summaries (the Summary button shows for nobody else).
+- **AI summary** of a note: a short, accurate summary that also reads the pictures and handwriting in the note. Notes asks Tidal to make it, and Tidal uses the signed-in account's own AI key (added once in Tidal's settings; an account without one is told to add it, with a link). Every signed-in account has summaries, the demo does not. Each summary is kept on the server apart from the note, marked *Out of date* once the text changes.
 - **Equations**: type `$x^2$`, or use Insert → Equation. Formulas are written in LaTeX, with buttons for common symbols.
 - **PDFs and slides**: Insert → PDF or slides (or drop a PDF on the page) puts each page into the note as a picture with a line under it, ready to be written on with the pen or typed beside. PowerPoint files need saving as PDF first.
 - **Paper**: plain, lined, squared or dotted, from a note's ••• menu.
@@ -129,7 +129,7 @@ useradd --system --home /var/lib/notes --create-home --shell /usr/sbin/nologin n
 mkdir -p /opt/notes && tar -xzf /root/notes-server.tgz -C /opt/notes --no-same-owner
 ```
 
-Make `/etc/notes.env`, readable by root only, with the settings from *Settings: Tidal and summaries* below: at least `TIDAL_URL`, `TIDAL_PUBLIC_URL`, `TIDAL_APP_KEY` and `TIDAL_ADMIN_ACCOUNT_ID` (and `ANTHROPIC_API_KEY` for summaries). Tidal must already know Notes: its own `TIDAL_NOTES_URL` and `TIDAL_NOTES_KEY` are the other half.
+Make `/etc/notes.env`, readable by root only, with the settings from *Settings: Tidal and summaries* below: at least `TIDAL_URL`, `TIDAL_PUBLIC_URL`, `TIDAL_APP_KEY` and `TIDAL_ADMIN_ACCOUNT_ID`. Tidal must already know Notes: its own `TIDAL_NOTES_URL` and `TIDAL_NOTES_KEY` are the other half.
 
 ```bash
 install -m 600 /dev/null /etc/notes.env && nano /etc/notes.env
@@ -167,7 +167,7 @@ The sidebar shows the sync state. Settings shows who is signed in, a link to you
 
 ### Settings: Tidal and summaries
 
-Notes signs in through Tidal, so the Tidal settings are required; summaries are optional. Notes depends on no other app: it talks only to Tidal, and to the Anthropic API for summaries. All of the settings are lines in `/etc/notes.env`. Restart Notes after changing them:
+Notes signs in through Tidal, so the Tidal settings are required; Notes depends on no other app: it talks only to Tidal, which also makes the AI summaries with each account's own key, so Notes holds no AI key or AI setting. All of the settings are lines in `/etc/notes.env`. Restart Notes after changing them:
 
 ```bash
 systemctl restart notes
@@ -178,10 +178,7 @@ systemctl restart notes
 | `TIDAL_URL` | Tidal's address as this server reaches it, for example `http://127.0.0.1:8790`. Server-to-server calls only. |
 | `TIDAL_PUBLIC_URL` | Tidal's public address, where the browser is sent to sign in, for example `https://tidal.amondsen.uk`. |
 | `TIDAL_APP_KEY` | The key Tidal gave Notes (Tidal's `TIDAL_NOTES_KEY`), at least 32 characters. |
-| `TIDAL_ADMIN_ACCOUNT_ID` | The admin's Tidal account id, a lowercase UUID. Required: the server refuses to start without it. The admin has no picture limit, has summaries, and is the account whose old notes are copied in (see below). |
-| `ANTHROPIC_API_KEY` | This server's own Anthropic API key, for AI summaries. Without it summaries are off. Spaces around it are trimmed; one with a space or control character inside stops the server at start (exit 78). It is used only in the server's calls to the Anthropic API: it never reaches the browser or the log. |
-| `NOTES_SUMMARY_MODEL` | The model that makes summaries. Default `claude-sonnet-5-5`, which reads pictures and handwriting well. Another model must take pictures and the `effort` setting (the default does). |
-| `NOTES_SUMMARY_TIMEOUT_MS` | How long to wait for the Anthropic API to make a summary. Default `90000` (90 seconds). |
+| `TIDAL_ADMIN_ACCOUNT_ID` | The admin's Tidal account id, a lowercase UUID. Required: the server refuses to start without it. The admin has no picture limit and is the account whose old notes are copied in (see below). |
 | `NOTES_SUMMARY_UPLOAD_TIMEOUT_MS` | How long the browser has to send its summary request. Default `60000` (60 seconds). |
 | `NOTES_PICTURE_LIMIT_BYTES` | How many bytes of pictures one account may keep. Default `1073741824` (1 GB); the admin has no limit. Over it, a new picture is refused with a message and text still saves. |
 
@@ -189,7 +186,7 @@ systemctl restart notes
 
 A setting that is wrong stops the server at start with one line in `journalctl -u notes` and exit status 78, which the unit does not retry. The same goes for an old-notes copy that did not match (below) and for sign-in data that can't be opened.
 
-Leave `ANTHROPIC_API_KEY` out and summaries are simply off, with no error: `/api/summary` answers 404 and everything else works. To add the key later, put the line in `/etc/notes.env` (keeping its owner and mode) and restart Notes. Without `TIDAL_URL` or `TIDAL_APP_KEY`, nobody can sign in.
+Without `TIDAL_URL` or `TIDAL_APP_KEY`, nobody can sign in.
 
 What the links give you:
 
@@ -197,7 +194,7 @@ What the links give you:
 - **The Tidal pill** sits in the bottom-right corner while a note is open whose top-level folder is a subject, or while a timer is running. *Start Tidal* times that subject. While it runs the pill shows the time and the subject, with buttons to pause or resume, end the session, and switch to this note's subject; a session on another subject is ended first, so switching loses no time. Opening the pill shows today's study time against the daily goal, the latest sessions, and an *Open Tidal* link when Tidal has a public address. Typing, clicking or scrolling in Notes tells Tidal you are here, so its auto-pause does not stop a session you are working in. The pill talks to the server's `GET` and `POST /api/tidal`, which pass the request on to Tidal with Notes' app key and the signed-in account's grant.
 - **The *Studying?* card.** When the timer isn't running, steady typing, clicking, scrolling or touching in a note makes a small card offer to start the timer for the note's subject, to resume a session you paused by hand, or to pick a subject. *Not now* stops it asking for 30 minutes. It never takes the keyboard focus, and it is switched on and off, and timed, in Tidal's Settings (*Study Question*).
 - **The Flashcards row.** Each top-level folder gets a row that opens its deck in the flashcards app, at the address and deck Tidal reports for that subject. Notes only shows the link Tidal gives it; when Tidal gives none, there is no row.
-- **Summaries.** `POST /api/summary` checks a note's summary request (its text, title and up to 20 PNG or JPEG pictures of at most 5 MB each), sends it to the Anthropic Messages API with `ANTHROPIC_API_KEY`, and keeps and returns the answer. Only the admin account may ask. The server takes one at a time (a second request gets 429), at most 10 MB, and at most 30 an hour reach the API. It never logs the note, the reply or the key. It waits up to `NOTES_SUMMARY_TIMEOUT_MS` for the API; a summary that was refused or cut off is never kept.
+- **Summaries.** `POST /api/summary` checks a note's summary request (its text, title and up to 20 PNG or JPEG pictures of at most 5 MB each), asks Tidal (`POST /internal/ai`, as Notes, with the account's grant) to summarise it, and keeps and returns the answer. Any signed-in account may ask; Tidal uses that account's own AI key, and answers 409 (shown as *Add your AI key in Tidal.*) when it has none. The server takes one at a time (a second request gets 429), at most 10 MB, and at most 30 an hour are sent on. It never logs the note or the reply. It waits up to 150 seconds for Tidal; a summary that was refused or cut off is never kept.
 
 ### Looking after it
 

@@ -53,10 +53,14 @@ export function hashText(text: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
+/** What the server says (a 409) when the account has no AI key in Tidal; the panel links to Tidal's settings for it. */
+export const ADD_KEY_MESSAGE = 'Add your AI key in Tidal.'
+
 /** The wording for a failed request, from its status and the server's message. */
 export function summaryMessage(status: number, serverMessage: string | undefined): string {
   if (status === 401) return 'Your sign-in to this server has run out. Use Sign in to sync in the sidebar, then try again.'
   if (status === 404) return "Summaries aren't set up on this server."
+  if (status === 409 && serverMessage === ADD_KEY_MESSAGE) return ADD_KEY_MESSAGE
   const said = typeof serverMessage === 'string' ? serverMessage.trim() : ''
   // A proxy in front of the server can refuse a big upload with a page of its own, which has no message to read.
   if (status === 413) return said || 'That note is too big to summarise.'

@@ -10,8 +10,8 @@ Wants=network-online.target
 User=notes
 Group=notes
 WorkingDirectory=/opt/notes
-# Holds TIDAL_URL, TIDAL_PUBLIC_URL, TIDAL_APP_KEY, TIDAL_ADMIN_ACCOUNT_ID and, if wanted, ANTHROPIC_API_KEY
-# (for summaries) and NOTES_PICTURE_LIMIT_BYTES (README, "Settings: Tidal and summaries"). Keep it
+# Holds TIDAL_URL, TIDAL_PUBLIC_URL, TIDAL_APP_KEY, TIDAL_ADMIN_ACCOUNT_ID and, if wanted,
+# NOTES_PICTURE_LIMIT_BYTES (README, "Settings: Tidal and summaries"). Keep it
 # readable by root only.
 EnvironmentFile=/etc/notes.env
 Environment=NOTES_DATA=/var/lib/notes

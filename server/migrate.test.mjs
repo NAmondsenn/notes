@@ -161,7 +161,6 @@ test('readConfig refuses a missing or non-UUID admin id, and short keys', () => 
   assert.throws(() => readConfig({ TIDAL_ADMIN_ACCOUNT_ID: 'nathaniel' }), /TIDAL_ADMIN_ACCOUNT_ID/)
   assert.throws(() => readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN.toUpperCase() }), /TIDAL_ADMIN_ACCOUNT_ID/)
   assert.throws(() => readConfig({ ...good, TIDAL_APP_KEY: 'short' }), /TIDAL_APP_KEY/)
-  assert.throws(() => readConfig({ ...good, NOTES_SUMMARY_TIMEOUT_MS: 'soon' }), /NOTES_SUMMARY_TIMEOUT_MS/)
   assert.throws(() => readConfig({ ...good, NOTES_SUMMARY_UPLOAD_TIMEOUT_MS: '0' }), /NOTES_SUMMARY_UPLOAD_TIMEOUT_MS/)
   assert.ok(ACCOUNT_ID.test(ADMIN))
   assert.equal(ACCOUNT_ID.test('../x'), false)
@@ -173,31 +172,20 @@ test('readConfig reads the settings, trims the slashes and keeps the defaults', 
     TIDAL_URL: 'http://127.0.0.1:8790//',
     TIDAL_PUBLIC_URL: 'https://tidal.amondsen.uk/',
     TIDAL_APP_KEY: 'a'.repeat(32),
-    ANTHROPIC_API_KEY: 'sk-ant-test-key',
     NOTES_DATA: '/srv/notes',
     PORT: '9000',
   })
   assert.equal(config.tidalUrl, 'http://127.0.0.1:8790')
   assert.equal(config.tidalPublicUrl, 'https://tidal.amondsen.uk')
-  assert.equal(config.anthropicKey, 'sk-ant-test-key')
   assert.equal(config.dataDir, '/srv/notes')
   assert.equal(config.port, 9000)
   assert.equal(config.adminId, ADMIN)
   assert.equal(config.pictureLimitBytes, 1024 ** 3)
   assert.equal(config.host, '0.0.0.0')
-  assert.equal(config.summaryModel, 'claude-sonnet-5-5')
-  assert.equal(config.anthropicUrl, 'https://api.anthropic.com')
-  assert.equal(config.summaryTimeoutMs, 90_000)
   assert.equal(config.summaryUploadTimeoutMs, 60_000)
-  assert.equal(readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, ANTHROPIC_API_KEY: '  sk-ant-test-key\n' }).anthropicKey, 'sk-ant-test-key', 'trimmed')
-  assert.equal(readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, ANTHROPIC_API_KEY: '   ' }).anthropicKey, '', 'blank: summaries off')
-  for (const bad of ['sk-ant-SECRET part', 'sk-ant-SECRET\tpart', 'sk-ant-SECRET\npart', 'sk-ant-SECRET\u0000part', 'sk-ant-SECRET\u007fpart']) {
-    assert.throws(() => readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, ANTHROPIC_API_KEY: bad }), (err) => /ANTHROPIC_API_KEY/.test(err.message) && !err.message.includes('SECRET'))
-  }
-  const summaries = readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, NOTES_SUMMARY_MODEL: 'claude-test', ANTHROPIC_API_URL: 'http://127.0.0.1:9/' })
-  assert.equal(summaries.anthropicKey, '', 'no key: summaries are off')
-  assert.equal(summaries.summaryModel, 'claude-test')
-  assert.equal(summaries.anthropicUrl, 'http://127.0.0.1:9')
+  // Notes holds no AI key and no AI setting of its own any more: Tidal does, per account.
+  const old = readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, ANTHROPIC_API_KEY: 'sk-ant-test-key', NOTES_SUMMARY_MODEL: 'x', NOTES_SUMMARY_TIMEOUT_MS: 'soon' })
+  assert.equal(Object.keys(old).filter((name) => /anthropic|summaryModel|summaryTimeout/i.test(name)).length, 0)
   assert.equal(readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, NOTES_PICTURE_LIMIT_BYTES: '5000' }).pictureLimitBytes, 5000)
   assert.throws(() => readConfig({ TIDAL_ADMIN_ACCOUNT_ID: ADMIN, NOTES_PICTURE_LIMIT_BYTES: 'lots' }), /NOTES_PICTURE_LIMIT_BYTES/)
 })
@@ -285,14 +273,6 @@ test('a copy that fails for another reason says so in one line, leaves the origi
   assert.equal(lines.length, 1, 'no stack trace')
   assert.match(lines[0], /could not be copied \(EACCES\)\. The originals were not touched/)
   assert.equal(fs.existsSync(path.join(dir, 'accounts')), false)
-})
-
-test('an AI key with a space inside stops the start with 78, naming the setting and never the value', async () => {
-  const dir = tempFolder()
-  const run = startNotesRaw({ ...startOptions(dir, { PORT: String(await freePort()) }), ANTHROPIC_API_KEY: 'sk-ant-KEYVALUE broken' })
-  assert.equal(await exitOf(run), 78)
-  assert.match(run.output(), /ANTHROPIC_API_KEY must not contain spaces or control characters/)
-  assert.ok(!run.output().includes('KEYVALUE'))
 })
 
 test('a missing admin id exits 78 too, and the service file does not restart on 78', async () => {

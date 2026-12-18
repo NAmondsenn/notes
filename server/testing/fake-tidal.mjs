@@ -18,7 +18,9 @@ function readBody(req) {
     const chunks = []
     req.on('data', (chunk) => chunks.push(chunk))
     req.on('end', () => {
-      const text = Buffer.concat(chunks).toString('utf8')
+      const bytes = Buffer.concat(chunks)
+      req.bodySize = bytes.length
+      const text = bytes.toString('utf8')
       if (text === '') return resolve(null)
       try {
         resolve(JSON.parse(text))
@@ -47,6 +49,10 @@ export async function startFakeTidal({ appKey = APP_KEY } = {}) {
     timer: () => ({ timer: { active: false }, subjects: [] }),
     fail: null,
     seen: [],
+    // What POST /internal/ai was sent, one entry each: { headers, json (null when over 2 MB), size, accountId, aborted }.
+    aiSeen: [],
+    // Decides each answer to /internal/ai: (req, res, entry). Null answers 200 { text: 'A summary.' }. A test can set it.
+    aiHandler: null,
     // The clock, so a test can run a code out without waiting a minute.
     now: () => Date.now(),
 
@@ -139,6 +145,20 @@ export async function startFakeTidal({ appKey = APP_KEY } = {}) {
     if (route === '/deleted-accounts' && req.method === 'GET') {
       const cutoff = fake.now() - KEEP_DELETED_MS
       return send(res, 200, { accounts: fake.deleted.filter((each) => each.deletedAt >= cutoff) })
+    }
+
+    if (route === '/ai' && req.method === 'POST') {
+      const checked = checkGrant(grant)
+      if (!checked.account) return send(res, checked.status, checked.body)
+      record.accountId = checked.account.id
+      // The note is as big as 10 MB: it is counted, and kept only when small.
+      const entry = { headers: req.headers, json: req.bodySize < 2 * 1024 * 1024 ? body : null, size: req.bodySize, accountId: checked.account.id, aborted: false }
+      record.body = null
+      fake.aiSeen.push(entry)
+      res.on('close', () => {
+        if (!res.writableFinished) entry.aborted = true
+      })
+      return (fake.aiHandler ?? ((_req, out) => send(out, 200, { text: 'A summary.' })))(req, res, entry)
     }
 
     // Which app a per-account route is for, then the grant, in the order the real Tidal checks them.
