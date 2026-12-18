@@ -15,7 +15,7 @@
  *   TIDAL_ADMIN_ACCOUNT_ID  required; the admin's Tidal account id (a lowercase UUID). On the first start the old single store in NOTES_DATA is copied into accounts/<this id>/
  *   TIDAL_URL       Tidal's address for server-to-server calls, e.g. http://127.0.0.1:8790; notebooks stay in step with each account's subjects there, and its timer is passed on
  *   TIDAL_PUBLIC_URL  Tidal's public address, where the browser is sent to sign in
- *   TIDAL_APP_KEY   the key Tidal gave Notes (32 or more characters)
+ *   TIDAL_APP_KEY   the key Tidal gave Notes (32 or more characters); Tidal also sends it to read notes at /internal/tidal/notes
  *   NOTES_DATA      where notes are stored      (default: ../data); accounts.json, sessions.json and flow-key (the sign-in cookie's key) live here too
  *   NOTES_DIST      the built app to serve      (default: ../dist)
  *   PORT            port to listen on           (default: 8787)
@@ -39,6 +39,7 @@ import { tidalClient, refusalOf } from './tidal-client.mjs'
 import { openAccounts } from './accounts.mjs'
 import { startDeletedSweep } from './deleted.mjs'
 import { startTidalRounds } from './tidal-sync.mjs'
+import { tidalInbound } from './tidal-inbound.mjs'
 import { summaryAi, readSummaryRequest, SummaryError } from './summary-ai.mjs'
 import { openFlowKey, flowCookie, authStart, authCallback, sessionOf, sessionToken, sessionCookie, SESSION_COOKIE } from './auth.mjs'
 
@@ -322,6 +323,8 @@ try {
 // 30 starts in 15 minutes for each visitor.
 const startLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 30 })
 const authContext = { config, flow, limit: startLimit, client, accounts }
+// Tidal reading an account's notes for another study app (see tidal-inbound.mjs).
+const fromTidal = tidalInbound({ appKey: config.appKey, dataDir: DATA, accounts })
 
 /**
  * The session behind the request, or null. A session that is due a longer life has its cookie renewed on this reply.
@@ -559,6 +562,7 @@ async function handle(req, res) {
     return pathname === '/auth/start' ? authStart(req, res, authContext) : authCallback(req, res, authContext)
   }
   if (pathname === '/api' || pathname.startsWith('/api/')) return api(req, res, pathname.slice(4))
+  if (pathname === '/internal' || pathname.startsWith('/internal/')) return fromTidal(req, res, pathname)
   return serveApp(req, res, pathname)
 }
 
