@@ -7,6 +7,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { startFakeTidal, APP_KEY } from './testing/fake-tidal.mjs'
 import { ADMIN_ID, startNotes, signInAs, api } from './testing/rig.mjs'
+import { sha } from './store.mjs'
+import { tidalInbound, fromThisMachine } from './tidal-inbound.mjs'
 
 const T = 1_700_000_000_000
 
@@ -257,4 +259,54 @@ test("Tidal's blankUrl reaches the page through /api/tidal unchanged", async (t)
   const res = await api(notes, a.cookie, 'GET', '/tidal')
   assert.equal(res.status, 200)
   assert.equal(res.json.blankUrl, 'https://blank.example.test')
+})
+
+/* ---------- Fix round ---------- */
+
+test('only a connection from this machine is answered, whatever key it carries', async () => {
+  for (const address of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) assert.equal(fromThisMachine({ socket: { remoteAddress: address } }), true, address)
+  for (const address of ['10.10.0.112', '::ffff:10.10.0.5', '192.168.1.2', '127.0.0.2', '', undefined]) {
+    assert.equal(fromThisMachine({ socket: { remoteAddress: address } }), false, String(address))
+  }
+  assert.equal(fromThisMachine({}), false)
+
+  const handle = tidalInbound({ appKey: APP_KEY, dataDir: notes.dataDir, accounts: {} })
+  const call = async (remoteAddress) => {
+    const res = { status: 0, body: '', writeHead(status) { this.status = status }, end(body) { this.body = body } }
+    const req = { method: 'GET', headers: { authorization: `Bearer ${APP_KEY}`, 'x-tidal-account': 'not-an-id' }, socket: { remoteAddress } }
+    await handle(req, res, '/internal/tidal/notes')
+    return res
+  }
+  const lan = await call('10.10.0.5')
+  assert.equal(lan.status, 403)
+  assert.equal(JSON.parse(lan.body).error, 'Internal routes are not open from outside.')
+  // From this machine it gets past the guard (and is then refused for its bad account header).
+  assert.equal((await call('::ffff:127.0.0.1')).status, 400)
+})
+
+test('a note longer than 2000 lines is sent up to its first 2000', async () => {
+  const a = await newAccount()
+  await sync(a.cookie, [folder('eng', 'English'), note('long', 'eng', doc(...Array.from({ length: 2500 }, (_, n) => p(`line ${n}`))))])
+  const res = await inbound('/notes/long', { account: a.id })
+  assert.equal(res.status, 200)
+  assert.equal(res.json.note.blocks.length, 2000)
+  assert.equal(res.json.note.blocks.at(-1).text, 'line 1999')
+})
+
+test('the list reads a note again only once it has changed', async () => {
+  const a = await newAccount()
+  await sync(a.cookie, [folder('geo', 'Geography'), note('rivers', 'geo', doc(h(2, 'Rivers')))])
+  assert.deepEqual((await inbound('/notes', { account: a.id })).json.notes[0].headings, [{ level: 2, text: 'Rivers' }])
+
+  // The file changed behind the store's back, with the same place in the change log: the copy already read stands.
+  const file = path.join(notes.dataDir, 'accounts', a.id, 'records', 'note', `${sha('rivers').slice(0, 40)}.json`)
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'))
+  record.data.content = doc(h(2, 'Not read'))
+  fs.writeFileSync(file, JSON.stringify(record))
+  assert.deepEqual((await inbound('/notes', { account: a.id })).json.notes[0].headings, [{ level: 2, text: 'Rivers' }])
+
+  // A real change from a device is read.
+  const again = await api(notes, a.cookie, 'POST', '/sync', { device: 'test-device', since: 0, changes: [{ ...note('rivers', 'geo', doc(h(2, 'Rivers and deltas'))), base: record.seq }] })
+  assert.equal(again.status, 200)
+  assert.deepEqual((await inbound('/notes', { account: a.id })).json.notes[0].headings, [{ level: 2, text: 'Rivers and deltas' }])
 })

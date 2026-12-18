@@ -5,7 +5,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { noteBlocks, noteHeadings, withPictures, htmlToDoc, MAX_TEXT, MAX_IMAGES, MAX_IMAGE_BYTES } from './note-blocks.mjs'
+import { noteBlocks, noteHeadings, withPictures, htmlToDoc, MAX_TEXT, MAX_IMAGES, MAX_IMAGE_BYTES, MAX_BLOCKS, MAX_HTML } from './note-blocks.mjs'
 
 const doc = (...content) => ({ type: 'doc', content })
 const text = (t, ...marks) => (marks.length ? { type: 'text', text: t, marks: marks.map((type) => ({ type })) } : { type: 'text', text: t })
@@ -311,5 +311,102 @@ test('an HTML note with an asset picture gets its data URL too', async (t) => {
   assert.deepEqual(out, [
     { type: 'para', text: 'See' },
     { type: 'image', src: `data:image/webp;base64,${Buffer.from('webp').toString('base64')}` },
+  ])
+})
+
+/* ---------- Fix round: limits ---------- */
+
+test('a note is cut at 2000 blocks, and headings past that are not listed', () => {
+  assert.equal(MAX_BLOCKS, 2000)
+  const content = doc(...Array.from({ length: 2500 }, (_, n) => p(text(`line ${n}`))), h(2, text('Too late')))
+  const blocks = noteBlocks(content)
+  assert.equal(blocks.length, MAX_BLOCKS)
+  assert.equal(blocks.at(-1).text, 'line 1999')
+  assert.deepEqual(noteHeadings(content), [])
+  // Bullets and table rows count too.
+  const list = noteBlocks(doc(ul(...Array.from({ length: 2100 }, (_, n) => li(p(text(`b${n}`)))))))
+  assert.equal(list.length, MAX_BLOCKS)
+  const html = noteBlocks('<p>x</p>'.repeat(3000))
+  assert.equal(html.length, MAX_BLOCKS)
+})
+
+test('an empty or unreadable picture is never sent', async (t) => {
+  const folder = pictureFolder(t)
+  const empty = folder.add(Buffer.alloc(0))
+  const blocks = noteBlocks(
+    doc(img('data:image/png;base64,'), img('data:image/png;base64,='), img('data:image/png;base64,A'), img('data:image/png;base64,!!!!'), img(`asset:${empty}`), p(text('Kept'))),
+  )
+  assert.deepEqual(await withPictures(blocks, { assetFile: folder.assetFile }), [{ type: 'para', text: 'Kept' }])
+})
+
+/* ---------- Fix round: HTML that would be slow to read ---------- */
+
+/** Runs `fn`, and fails if it took longer than `ms` (a reader that slows down with the square of the length takes minutes here). */
+function within(ms, fn) {
+  const start = process.hrtime.bigint()
+  const result = fn()
+  const took = Number(process.hrtime.bigint() - start) / 1e6
+  assert.ok(took < ms, `took ${Math.round(took)} ms, more than ${ms} ms`)
+  return result
+}
+
+test('tags that never close are read in time that grows with the length, not its square', () => {
+  const floods = {
+    'unclosed tags': '<p>' + '<a '.repeat(400_000),
+    'unclosed tags with names': '<p>' + '<a b c=d '.repeat(150_000),
+    'unclosed double quotes': '<p>' + '<a x="'.repeat(200_000),
+    'unclosed single quotes': '<p>' + "<a x='".repeat(200_000),
+    'unclosed closing tags': '</a  '.repeat(250_000),
+    'unclosed declarations': '<!x'.repeat(400_000),
+    'unclosed comments': 'x<!--'.repeat(250_000),
+    'bare "<"': '< '.repeat(600_000),
+  }
+  for (const [name, html] of Object.entries(floods)) {
+    assert.ok(html.length > 1_000_000, name)
+    within(3000, () => noteBlocks(html))
+  }
+})
+
+test('many skipped elements (pictures drawn in svg, styles, scripts) do not slow the read', () => {
+  const n = 100_000
+  const floods = {
+    svg: '<p>x</p>'.repeat(n) + '<svg><path d="M0 0"/></svg>'.repeat(n),
+    style: '<p>x</p>'.repeat(n) + '<STYLE>p{}</STYLE>'.repeat(n),
+    script: '<script>1</script><p>x</p>'.repeat(n),
+    'unclosed svg': '<p>x</p>' + '<svg>'.repeat(n * 3),
+    'unclosed script': '<script>' + '<p>x</p>'.repeat(n * 2),
+  }
+  for (const [name, html] of Object.entries(floods)) {
+    const blocks = within(3000, () => noteBlocks(html))
+    assert.ok(blocks.every((b) => b.text === 'x'), name)
+  }
+  assert.deepEqual(noteBlocks('<p>a</p><svg><text>hidden</text></SVG ><p>b</p>'), [
+    { type: 'para', text: 'a' },
+    { type: 'para', text: 'b' },
+  ])
+})
+
+test('elements nested very deep, or closed many times, are read quickly', () => {
+  within(3000, () => noteBlocks('<section>'.repeat(200_000) + '<p>deep</p>' + '</p>'.repeat(200_000)))
+  within(3000, () => noteBlocks('<div>'.repeat(200_000) + 'x' + '</span>'.repeat(200_000)))
+  within(3000, () => noteBlocks('<ul><li>'.repeat(100_000)))
+})
+
+test('only the first 2 MB of an HTML note are read, ending at a whole tag', () => {
+  assert.equal(MAX_HTML, 2 * 1024 * 1024)
+  const before = '<h1>Start</h1><p>' + 'x'.repeat(MAX_HTML) + '</p>'
+  const blocks = within(3000, () => noteBlocks(before + '<h2>After the cut</h2>'))
+  assert.equal(blocks[0].text, 'Start')
+  assert.equal(blocks.some((b) => b.text === 'After the cut'), false)
+  assert.ok(blocks.every((b) => !b.text.includes('<')))
+  // A short note keeps its end.
+  assert.equal(noteBlocks('<p>a</p><h2>End</h2>').at(-1).text, 'End')
+})
+
+test('an attribute holding "<" no longer reads as a tag, and real pictures and links still do', () => {
+  assert.deepEqual(noteBlocks('<p>a</p><img src="https://x.test/a.png" alt="a<b"><p>b</p>').map((b) => b.type), ['para', 'para', 'para'])
+  assert.deepEqual(noteBlocks(`<p>See <a href="https://x.test/?a=1&amp;b=2">this</a></p><img src="asset:${'d'.repeat(40)}" alt='Two "words"'>`), [
+    { type: 'para', text: 'See this' },
+    { type: 'image', src: `asset:${'d'.repeat(40)}`, caption: 'Two "words"' },
   ])
 })

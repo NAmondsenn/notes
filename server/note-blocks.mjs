@@ -10,6 +10,8 @@
  * A note is the editor's JSON, or an HTML string for a document imported and not yet opened. The HTML is read into the
  * same shape first (headings, p, lists, quotes, pre, tables, img), so both come out alike.
  *
+ * At most 2000 blocks a note; the rest are left out. An HTML note is read up to its first 2 MB.
+ *
  * noteBlocks never touches the disk: a picture comes out with the src the note gives it. withPictures then turns
  * "asset:<id>" pictures into data URLs from the account's own pictures, at most 40 and 12 MB of them a note, and drops
  * pictures from other sites.
@@ -21,11 +23,13 @@ export const MAX_CAPTION = 300
 export const MAX_DEPTH = 6
 export const MAX_IMAGES = 40
 export const MAX_IMAGE_BYTES = 12 * 1024 * 1024
+// The most lines the receiving side keeps of a note; a longer note is sent up to here, the rest left out.
+export const MAX_BLOCKS = 2000
 // Notes come from devices, so a shape nested deeper than any real note is not walked.
 const MAX_NESTING = 200
 
 const ASSET = /^asset:([a-f0-9]{40})$/
-const DATA_URL = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]*={0,2})$/
+const DATA_URL = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/
 // The picture types the receiving side accepts.
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
@@ -102,6 +106,7 @@ function imagesIn(nodes, out, nesting = 0) {
 }
 
 function push(out, block) {
+  if (out.length >= MAX_BLOCKS) return
   if (block.type !== 'image' && !block.text) return
   if (block.type === 'image' && !block.src) return
   out.push(block)
@@ -112,6 +117,7 @@ const para = (run) => ({ type: 'para', text: plain(run.text), ...(run.keyFact ? 
 function walk(nodes, out, depth, nesting) {
   if (nesting > MAX_NESTING) return
   for (const node of nodes) {
+    if (out.length >= MAX_BLOCKS) return
     switch (node.type) {
       case 'heading': {
         const level = Math.min(6, Math.max(1, Math.trunc(Number(node.attrs?.level)) || 1))
@@ -217,8 +223,23 @@ function decode(text) {
   })
 }
 
-const TOKEN = /<!--[\s\S]*?-->|<![^>]*>|<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>|<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>/g
-const ATTR = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+// Each pattern is tried at one "<" only (sticky), and none can run past the next "<", so a tag that never closes costs
+// its own length once, never the rest of the note again.
+const OPEN = /<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"<]*"|'[^'<]*'|[^\s"'=<>`]+))?)*)\s*(\/?)>/y
+const CLOSE = /<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>/y
+const DECLARATION = /<[!?][^<>]*>/y
+const ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"<]*)"|'([^'<]*)'|([^\s"'=<>`]+)))?/g
+// The first 2 MB of an imported note are read; a document that long has more than a test can use.
+export const MAX_HTML = 2 * 1024 * 1024
+// Elements nested deeper than this are read as if they were siblings, so closing a tag never walks a long chain.
+const MAX_OPEN = 256
+const STOP_P = new Set(['li', 'td', 'th', 'blockquote', 'div'])
+const STOP_LI = new Set(['ul', 'ol'])
+const STOP_TR = new Set(['table'])
+const STOP_CELL = new Set(['tr', 'table'])
+const NO_STOP = new Set()
+// How each skipped element ends, found without lower-casing the note.
+const SKIP_END = new Map([...SKIP].map((tag) => [tag, new RegExp(`</${tag}(?![a-z0-9-])`, 'gi')]))
 
 function attrsOf(text) {
   const attrs = {}
@@ -226,12 +247,20 @@ function attrsOf(text) {
   return attrs
 }
 
-/** A forgiving read of HTML into { tag, attrs, children } and { text } nodes. */
-export function parseHtml(html) {
+/** At most MAX_HTML characters, ending at a tag's end so the last tag read is whole. */
+function capped(html) {
+  if (html.length <= MAX_HTML) return html
+  const end = html.lastIndexOf('>', MAX_HTML - 1)
+  return end === -1 ? '' : html.slice(0, end + 1)
+}
+
+/** A forgiving read of HTML into { tag, attrs, children } and { text } nodes, in time that grows with its length. */
+export function parseHtml(source) {
+  const html = capped(String(source))
   const root = { tag: '#root', attrs: {}, children: [] }
   const stack = [root]
   const top = () => stack[stack.length - 1]
-  const popTo = (tag, stopAt = new Set()) => {
+  const popTo = (tag, stopAt = NO_STOP) => {
     for (let i = stack.length - 1; i > 0; i--) {
       if (stopAt.has(stack[i].tag)) return
       if (stack[i].tag === tag) {
@@ -240,37 +269,70 @@ export function parseHtml(html) {
       }
     }
   }
-  let at = 0
-  TOKEN.lastIndex = 0
-  for (let m = TOKEN.exec(html); m; m = TOKEN.exec(html)) {
-    if (m.index > at) top().children.push({ text: decode(html.slice(at, m.index)) })
-    at = TOKEN.lastIndex
-    if (m[1]) {
-      popTo(m[1].toLowerCase())
-      continue
-    }
-    if (!m[2]) continue
-    const tag = m[2].toLowerCase()
-    if (SKIP.has(tag)) {
-      // What is inside is not part of the note's words.
-      const end = html.toLowerCase().indexOf(`</${tag}`, at)
-      const close = end === -1 ? -1 : html.indexOf('>', end)
-      at = close === -1 ? html.length : close + 1
-      TOKEN.lastIndex = at
-      continue
-    }
-    if (ENDS_P.has(tag)) popTo('p', new Set(['li', 'td', 'th', 'blockquote', 'div']))
-    if (tag === 'li') popTo('li', new Set(['ul', 'ol']))
-    if (tag === 'tr') popTo('tr', new Set(['table']))
-    if (tag === 'td' || tag === 'th') {
-      popTo('td', new Set(['tr', 'table']))
-      popTo('th', new Set(['tr', 'table']))
-    }
-    const el = { tag, attrs: attrsOf(m[3] ?? ''), children: [] }
-    top().children.push(el)
-    if (!VOID.has(tag) && !m[0].endsWith('/>')) stack.push(el)
+  const tryAt = (pattern, at) => {
+    pattern.lastIndex = at
+    return pattern.exec(html)
   }
-  if (at < html.length) top().children.push({ text: decode(html.slice(at)) })
+  // Words not yet added run from `text` to the "<" being looked at.
+  let text = 0
+  const words = (to) => {
+    if (to > text) top().children.push({ text: decode(html.slice(text, to)) })
+  }
+  let from = 0
+  for (;;) {
+    const lt = html.indexOf('<', from)
+    if (lt === -1) break
+    if (html.startsWith('<!--', lt)) {
+      words(lt)
+      // A comment that never ends takes the rest of the note, as in a browser.
+      const end = html.indexOf('-->', lt + 4)
+      text = from = end === -1 ? html.length : end + 3
+      continue
+    }
+    const close = tryAt(CLOSE, lt)
+    if (close) {
+      words(lt)
+      popTo(close[1].toLowerCase())
+      text = from = CLOSE.lastIndex
+      continue
+    }
+    const declaration = tryAt(DECLARATION, lt)
+    if (declaration) {
+      words(lt)
+      text = from = DECLARATION.lastIndex
+      continue
+    }
+    const open = tryAt(OPEN, lt)
+    if (!open) {
+      // A "<" that starts no tag is part of the words.
+      from = lt + 1
+      continue
+    }
+    words(lt)
+    const at = OPEN.lastIndex
+    const tag = open[1].toLowerCase()
+    if (SKIP.has(tag)) {
+      // What is inside is not part of the note's words; one that never ends takes the rest of the note.
+      const ending = SKIP_END.get(tag)
+      ending.lastIndex = at
+      const found = ending.exec(html)
+      const gt = found ? html.indexOf('>', found.index) : -1
+      text = from = gt === -1 ? html.length : gt + 1
+      continue
+    }
+    if (ENDS_P.has(tag)) popTo('p', STOP_P)
+    if (tag === 'li') popTo('li', STOP_LI)
+    if (tag === 'tr') popTo('tr', STOP_TR)
+    if (tag === 'td' || tag === 'th') {
+      popTo('td', STOP_CELL)
+      popTo('th', STOP_CELL)
+    }
+    const el = { tag, attrs: attrsOf(open[2] ?? ''), children: [] }
+    top().children.push(el)
+    if (!VOID.has(tag) && !open[3] && stack.length < MAX_OPEN) stack.push(el)
+    text = from = at
+  }
+  words(html.length)
   return root
 }
 
@@ -442,17 +504,18 @@ export async function withPictures(blocks, { assetFile, maxImages = MAX_IMAGES, 
 async function pictureOf(src, assetFile, room) {
   const inline = DATA_URL.exec(src)
   if (inline) {
+    // An empty picture is never sent: the receiving side would refuse the whole note.
     const size = Buffer.byteLength(inline[2], 'base64')
-    return size <= room ? { src, size } : null
+    return size > 0 && size <= room ? { src, size } : null
   }
   const asset = ASSET.exec(src)
   if (!asset) return null
   const file = assetFile(asset[1])
   const stat = await fsp.stat(file).catch(() => null)
-  if (!stat?.isFile() || stat.size > room) return null
+  if (!stat?.isFile() || stat.size === 0 || stat.size > room) return null
   const type = (await fsp.readFile(`${file}.type`, 'utf8').catch(() => '')).trim().toLowerCase()
   if (!IMAGE_TYPES.has(type)) return null
   const data = await fsp.readFile(file).catch(() => null)
-  if (!data || data.length > room) return null
+  if (!data?.length || data.length > room) return null
   return { src: `data:${type};base64,${data.toString('base64')}`, size: data.length }
 }

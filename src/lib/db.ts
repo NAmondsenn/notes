@@ -130,6 +130,11 @@ export const store = {
     if (open) (await open.catch(() => null))?.close()
   },
 
+  /** Whether the server has this record: it has accepted it from this device, or sent it here, at least once. */
+  async onServer(kind: RecordKind, id: string): Promise<boolean> {
+    return (await (await db()).get('synced', keyOf(kind, id))) !== undefined
+  },
+
   /** How many changes are waiting to be sent to the server. */
   async unsentCount(): Promise<number> {
     return (await db()).count('outbox')
