@@ -120,7 +120,7 @@ try {
 const keyOf = (kind, id) => `${kind}:${id}`
 
 let summaryBusy = false
-// Summaries are made by Tidal with the account's own AI key (summary-ai.mjs). 30 an hour are sent on at most.
+// Summaries are made by Tidal with the account's own AI key (summary-ai.mjs). 30 an hour are sent on at most for each account.
 const summaryLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 30 })
 
 const NOTE_ID_MAX = 200
@@ -196,7 +196,7 @@ async function summary(store, req, res, id, entry) {
     }
     clearTimeout(uploadTimer)
     // Only a request that will reach Tidal counts.
-    if (!summaryLimit.take('summary', Date.now())) {
+    if (!summaryLimit.take(id, Date.now())) {
       return send(res, 429, { error: 'The limit of 30 summaries an hour has been reached. Try again later.' })
     }
     let made

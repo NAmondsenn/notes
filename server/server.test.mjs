@@ -102,12 +102,12 @@ async function startNotes(env = {}, { nodeArgs, as = ADMIN_ID } = {}) {
   const replies = []
 
   /** Posts with node:http so a big body is sent as one Buffer; returns { status, json, text } or { error }. */
-  function post(body, { signedIn = true, type = 'application/json', query = QUERY } = {}) {
+  function post(body, { signedIn = true, type = 'application/json', query = QUERY, as: who } = {}) {
     if (!Buffer.isBuffer(body)) body = Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))
     return new Promise((resolve) => {
       const req = http.request(
         `${base}/api/summary?${query}`,
-        { method: 'POST', headers: { 'Content-Type': type, 'Content-Length': body.length, ...(signedIn ? { Cookie: cookie } : {}) } },
+        { method: 'POST', headers: { 'Content-Type': type, 'Content-Length': body.length, ...(signedIn ? { Cookie: who ?? cookie } : {}) } },
         async (res) => {
           const chunks = []
           for await (const c of res) chunks.push(c)
@@ -428,6 +428,22 @@ test('summary: at most 30 an hour reach the provider; refused notes do not count
   }
 })
 
+test('summary: the 30 an hour are counted for each account', async () => {
+  const ai = startAi()
+  const notes = await startNotes()
+  try {
+    const other = await signInAs(notes, tidal, tidal.addAccount().id)
+    for (let i = 0; i < 30; i++) assert.equal((await notes.post(summaryBody())).status, 200, `first ${i + 1}`)
+    assert.equal((await notes.post(summaryBody())).status, 429)
+    for (let i = 0; i < 30; i++) assert.equal((await notes.post(summaryBody(), { as: other })).status, 200, `second ${i + 1}`)
+    assert.equal((await notes.post(summaryBody(), { as: other })).status, 429)
+    assert.equal(ai.seen.length, 60)
+  } finally {
+    await notes.stop()
+    await ai.close()
+  }
+})
+
 test("summary: Tidal not being reached is a 502 \"Tidal can't be reached right now.\", the next one is not refused as busy, and only the kind of error is logged", async () => {
   const ai = startAi(cutOff)
   const notes = await startNotes()
@@ -462,6 +478,7 @@ test('summary: what Tidal answers is turned into the right status and words, and
     [502, { error: 'provider', message: 'Anthropic is busy. Try again in a minute.' }, 502, 'Anthropic is busy. Try again in a minute.'],
     [502, { error: 'provider', message: 'Anthropic refused your AI key. Check it in Tidal.' }, 502, 'Anthropic refused your AI key. Check it in Tidal.'],
     [502, { error: 'provider' }, 502, "Anthropic didn't answer properly."],
+    [404, { error: 'not_found' }, 503, "AI isn't set up on this server."],
     [503, { error: 'not_set_up' }, 503, "AI isn't set up on this server."],
     [504, { error: 'timeout' }, 504, 'The AI provider took too long to make the summary. Try again, or with fewer pages.'],
     [413, { error: 'too_large' }, 422, 'That note is too big to summarise.'],

@@ -133,7 +133,8 @@ function failure({ status, body }) {
     const said = typeof body.message === 'string' ? body.message.trim() : ''
     return no(502, PROVIDER_WORDS.includes(said) ? said : PROVIDER_WORDS[2])
   }
-  if (status === 503 && error === 'not_set_up') return no(503, "AI isn't set up on this server.")
+  // A 404 is an older Tidal that does not have the AI route yet: the same as not being set up.
+  if (status === 404 || (status === 503 && error === 'not_set_up')) return no(503, "AI isn't set up on this server.")
   if (status === 504 && error === 'timeout') return no(504, 'The AI provider took too long to make the summary. Try again, or with fewer pages.')
   // Tidal found the note too big: it is the same wording as the size limit here.
   if (status === 413) return no(422, 'That note is too big to summarise.')
