@@ -6,7 +6,7 @@ import type { Notebook } from '../lib/types'
 import { cx, useLatest } from '../lib/util'
 import { StudyPrompt, isTemplates, useStudyPrompt } from './StudyPrompt'
 
-const SOURCES: Record<string, string> = { notes: 'Notes', flashcards: 'GetFlashed' }
+const SOURCES: Record<string, string> = { notes: 'Notes', flashcards: 'GetFlashed', blank: 'Blank' }
 
 function clock(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000))
