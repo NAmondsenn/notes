@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { ExternalLink, Pause, Play, Repeat, Square, Timer } from 'lucide-react'
 import { serverFetch } from '../lib/sync'
 import { tidalTicket, useTidal, type TidalSubject } from '../lib/tidal'
@@ -32,7 +33,13 @@ function short(secs: number): string {
  * Also asks "Studying?" (StudyPrompt) after steady work with the timer off, which can show
  * even when there is no pill; `trashed` says the open note is in the Trash.
  */
-export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; detail?: string; trashed?: boolean }) {
+export function TidalPill(props: { notebook?: Notebook; detail?: string; trashed?: boolean; slot: HTMLElement | null }) {
+  // Kept mounted in App so its state lasts from note to note; what it shows goes into the open view's top bar.
+  const shown = useTidalPill(props)
+  return props.slot && shown ? createPortal(shown, props.slot) : null
+}
+
+function useTidalPill({ notebook, detail, trashed }: { notebook?: Notebook; detail?: string; trashed?: boolean }): ReactNode {
   // Shared with the sidebar and the card, and asked for once (lib/tidal.ts).
   const { data, reachable, syncedAt, apply } = useTidal()
   const [, setTick] = useState(0)
@@ -222,7 +229,7 @@ export function TidalPill({ notebook, detail, trashed }: { notebook?: Notebook; 
         ) : (
           <>
             <button type="button" className="tidal-start" disabled={busy} onClick={start} title={`Time ${here?.name} in Tidal`}>
-              <Timer size={16} /> Start Tidal
+              <Timer size={16} /> <span className="tidal-label">Start Tidal</span>
             </button>
             <button type="button" className="tidal-main tidal-sub" onClick={() => setOpen((o) => !o)} aria-expanded={open} title="Today’s study time">
               {short(today)} today

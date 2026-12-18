@@ -19,6 +19,24 @@ import { TEMPLATES, TEMPLATES_NOTEBOOK, fromTemplate, templatesNotebook } from '
 import type { NoteMeta, Notebook, SortMode, ThemeMode } from './lib/types'
 import { cx, isNarrow, pickFiles, saveFile, useEvent, useLatest, useLocalState, useNarrow } from './lib/util'
 
+const TAB_KEY = 'notes.tab-open'
+
+/**
+ * True the first time Notes loads in a tab, false when the same tab is reloaded (sessionStorage lasts as long as the
+ * tab), null when that can't be told. Read once per page.
+ */
+let tabFresh: boolean | null | undefined
+function freshTab(): boolean | null {
+  if (tabFresh !== undefined) return tabFresh
+  try {
+    tabFresh = sessionStorage.getItem(TAB_KEY) == null
+    sessionStorage.setItem(TAB_KEY, '1')
+  } catch {
+    tabFresh = null
+  }
+  return tabFresh
+}
+
 interface Toast {
   id: number
   text: string
@@ -64,6 +82,8 @@ export default function App({ account, tidalUrl, demo }: AppProps) {
   const narrow = useNarrow()
   const [dialog, setDialog] = useState<DialogRequest | null>(null)
   const [focusTitleFor, setFocusTitleFor] = useState<string | null>(null)
+  // Where Tidal's button goes: a place in the top bar of whatever is open.
+  const [tidalSlot, setTidalSlot] = useState<HTMLElement | null>(null)
   // The subject whose Key facts page is showing in place of a note, and a fact to show once its note opens.
   const [keyFactsFor, setKeyFactsFor] = useState<string | null>(null)
   const [revealFact, setRevealFact] = useState<{ noteId: string; index: number } | null>(null)
@@ -189,16 +209,6 @@ export default function App({ account, tidalUrl, demo }: AppProps) {
     setSidebarOpen(!narrow)
   }, [narrow])
 
-  // On first load, open the last note, or the most recent one.
-  const opened = useRef(false)
-  useEffect(() => {
-    if (!lib.ready || opened.current) return
-    opened.current = true
-    if (current) return
-    const latest = lib.notes.filter((n) => n.trashedAt == null).sort((a, b) => b.updatedAt - a.updatedAt)[0]
-    if (latest) setCurrentId(latest.id)
-    else if (isNarrow()) setSidebarOpen(true)
-  }, [lib.ready, lib.notes, current, setCurrentId])
 
   const openNote = useEvent((id: string) => {
     setKeyFactsFor(null)
@@ -226,13 +236,43 @@ export default function App({ account, tidalUrl, demo }: AppProps) {
       (current && current.trashedAt == null ? currentNotebook?.id : undefined) ??
       lib.notebooks[0]?.id ??
       lib.createNotebook('Notes').id
-    const note = lib.createNote(target, init)
+    // A blank note is a draft until something is written in it (see Library.createNote).
+    const note = lib.createNote(target, init, { draft: !init })
     reveal(target)
     setCurrentId(note.id)
     // A note that arrives with a name (from the quick switcher) is ready to be written in.
     setFocusTitleFor(init?.title ? null : note.id)
     if (isNarrow()) setSidebarOpen(false)
   })
+
+  // Opening Notes starts on a fresh note, in the folder of the note open last time; it is only kept once something is
+  // written in it. Reloading the same tab stays on the note that was open. The demo opens on its latest note.
+  const opened = useRef(false)
+  useEffect(() => {
+    if (!lib.ready || opened.current) return
+    opened.current = true
+    const reloaded = freshTab() === false
+    const latest = lib.notes.filter((n) => n.trashedAt == null).sort((a, b) => b.updatedAt - a.updatedAt)[0]
+    const last = current ?? latest
+    // Notes left blank before (by older versions, or on a tab that closed) go now, the Trash's too.
+    void lib.sweepBlank(reloaded && current ? [current.id] : [])
+    if (demo || (reloaded && current)) {
+      if (!current && latest) setCurrentId(latest.id)
+      return
+    }
+    const folder = last && last.trashedAt == null ? last.notebookId : lib.notebooks[0]?.id
+    if (folder && lib.notebooks.some((nb) => nb.id === folder)) newNote(folder)
+    else if (latest) setCurrentId(latest.id)
+    else if (isNarrow()) setSidebarOpen(true)
+  }, [lib.ready, lib.notes, lib.notebooks, lib, current, setCurrentId, demo, newNote])
+
+  // A note that is left with nothing in it goes: not kept, not put in the Trash.
+  const left = useRef<string | null>(null)
+  useEffect(() => {
+    const was = left.current
+    left.current = currentId
+    if (was && was !== currentId) void lib.leave(was)
+  }, [currentId, lib])
 
   /** Start a note from a built-in template, or from one of the notes in the Templates notebook. */
   const newFromTemplate = useEvent(async (id: string) => {
@@ -286,7 +326,7 @@ export default function App({ account, tidalUrl, demo }: AppProps) {
       confirm: 'Create',
       onSubmit: (name) => {
         const nb = lib.createNotebook(name)
-        const note = lib.createNote(nb.id)
+        const note = lib.createNote(nb.id, undefined, { draft: true })
         setCurrentId(note.id)
         setFocusTitleFor(note.id)
         if (isNarrow()) setSidebarOpen(false)
@@ -525,7 +565,7 @@ export default function App({ account, tidalUrl, demo }: AppProps) {
         {sidebarOpen && <div className="scrim" onClick={() => setSidebarOpen(false)} />}
 
         {keyFactsFolder ? (
-          <KeyFactsView folder={keyFactsFolder} lib={lib} onToggleSidebar={toggleSidebar} onOpenFact={openFact} />
+          <KeyFactsView folder={keyFactsFolder} lib={lib} tidalSlot={setTidalSlot} onToggleSidebar={toggleSidebar} onOpenFact={openFact} />
         ) : current ? (
           <NoteView
             key={`${current.id}:${epoch}`}
@@ -541,6 +581,7 @@ export default function App({ account, tidalUrl, demo }: AppProps) {
             notify={notify}
             revealFact={revealFact?.noteId === current.id ? revealFact.index : null}
             onRevealed={factRevealed}
+            tidalSlot={setTidalSlot}
           />
         ) : (
           <div className="main">
@@ -548,7 +589,9 @@ export default function App({ account, tidalUrl, demo }: AppProps) {
               <button type="button" className="icon-btn" aria-label="Show or hide sidebar" onClick={toggleSidebar}>
                 <PanelLeft size={18} />
               </button>
+              <span className="topbar-gap" />
               <DemoTopButton />
+              <div className="topbar-tidal" ref={setTidalSlot} />
             </header>
             {lib.ready && (
               <div className="empty">
@@ -570,6 +613,7 @@ export default function App({ account, tidalUrl, demo }: AppProps) {
         {/* Tidal's timer is the signed-in student's own: the demo has none. */}
         {!demo && (
           <TidalPill
+            slot={tidalSlot}
             notebook={currentSubject}
             detail={current?.title.trim() || undefined}
             trashed={current != null && current.trashedAt != null}

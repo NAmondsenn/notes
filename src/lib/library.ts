@@ -3,6 +3,7 @@ import type { JSONContent } from '@tiptap/core'
 import { accountKey, openAccountId } from './account'
 import { inDemo } from './demoMode'
 import { store } from './db'
+import { isBlankDoc, isBlankMeta } from './blank'
 import { canMoveFolder, subtreeIds } from './folders'
 import type { NoteMeta, Notebook } from './types'
 import { htmlToText, uid } from './util'
@@ -43,7 +44,23 @@ export interface Library extends State {
   moveNotebook(id: string, parentId: string): boolean
   /** Removes the folder and its subfolders, and moves every note in them to the Trash. */
   deleteNotebook(id: string): void
-  createNote(notebookId: string, init?: NewNote): NoteMeta
+  /**
+   * With `draft`, the note is only on screen until something is written in it: it is stored (and synced) on the
+   * first title, text, picture, drawing, tag or pin, and if it is left blank it simply goes.
+   */
+  createNote(notebookId: string, init?: NewNote, options?: { draft?: boolean }): NoteMeta
+  /** True for a new note that has not been written in yet, so is not stored anywhere. */
+  isDraft(id: string): boolean
+  /**
+   * Called when a note is left: a draft goes, and a stored note with nothing in it (no title, text, picture,
+   * drawing, tag or pin) is deleted for good, on every device, without passing through the Trash.
+   */
+  leave(id: string): Promise<void>
+  /**
+   * Deletes for good every stored note with nothing in it, the Trash's too, except those in `keep` and any touched
+   * in the last `minAgeMs` (another device may be about to write in it). Returns how many went.
+   */
+  sweepBlank(keep: string[], minAgeMs?: number): Promise<number>
   updateNote(id: string, patch: NotePatch): void
   saveContent(id: string, content: JSONContent, text: string): Promise<void>
   /** The note as it is now, which a render may not show yet. */
@@ -154,6 +171,38 @@ export function useLibrary(onError: (message: string) => void): Library {
       commit({ notes: ref.current.notes.map((n) => (n.id === next.id ? next : n)) })
     }
     const findNote = (id: string) => ref.current.notes.find((n) => n.id === id)
+    // New notes not written in yet: on screen only, never stored or synced.
+    const drafts = new Set<string>()
+    // Saves of a note's body still being written, so a check for blank waits for them.
+    const saving = new Map<string, Promise<unknown>>()
+    const track = (id: string, p: Promise<unknown>) => {
+      const done = p.catch(() => {}).finally(() => {
+        if (saving.get(id) === done) saving.delete(id)
+      })
+      saving.set(id, done)
+      return p
+    }
+    const dropDraft = (id: string) => {
+      if (!drafts.delete(id)) return
+      commit({ notes: ref.current.notes.filter((n) => n.id !== id) })
+    }
+    const toTrash = (id: string) => {
+      const current = findNote(id)
+      if (!current || current.trashedAt != null) return
+      const now = Date.now()
+      const next = { ...current, trashedAt: now, updatedAt: now }
+      setNote(next)
+      guard(store.putNote(next))
+    }
+    /** A stored note with nothing in it, checked against what is stored now. */
+    const storedBlank = async (id: string) => {
+      await saving.get(id)
+      const note = findNote(id)
+      if (!note || drafts.has(id) || !isBlankMeta(note)) return false
+      const doc = await store.getDoc(id)
+      const now = findNote(id)
+      return now != null && isBlankMeta(now) && isBlankDoc(doc?.content) && !saving.has(id)
+    }
 
     const self: Omit<Library, keyof State> = {
       createNotebook(name: string, parentId?: string) {
@@ -215,7 +264,7 @@ export function useLibrary(onError: (message: string) => void): Library {
         })
       },
 
-      createNote(notebookId: string, init: NewNote = {}) {
+      createNote(notebookId: string, init: NewNote = {}, options: { draft?: boolean } = {}) {
         const now = Date.now()
         const note: NoteMeta = {
           id: uid(),
@@ -228,8 +277,33 @@ export function useLibrary(onError: (message: string) => void): Library {
         }
         if (init.paper) note.paper = init.paper
         commit({ notes: [...ref.current.notes, note] })
-        guard(store.putNoteWithDoc(note, { id: note.id, content: init.content ?? '' }))
+        if (options.draft && isBlankMeta(note) && isBlankDoc(init.content)) drafts.add(note.id)
+        else guard(store.putNoteWithDoc(note, { id: note.id, content: init.content ?? '' }))
         return note
+      },
+
+      isDraft: (id: string) => drafts.has(id),
+
+      async leave(id: string) {
+        if (drafts.has(id)) {
+          dropDraft(id)
+          return
+        }
+        if (await storedBlank(id)) self.deleteForever([id])
+      },
+
+      async sweepBlank(keep: string[], minAgeMs = 10 * 60_000) {
+        const spared = new Set(keep)
+        const cutoff = Date.now() - minAgeMs
+        const gone: string[] = []
+        for (const note of ref.current.notes) {
+          if (spared.has(note.id) || note.updatedAt > cutoff || !isBlankMeta(note)) continue
+          if (await storedBlank(note.id)) gone.push(note.id)
+        }
+        // Checked again: one opened meanwhile stays.
+        const still = gone.filter((id) => !spared.has(id) && findNote(id))
+        if (still.length) self.deleteForever(still)
+        return still.length
       },
 
       updateNote(id: string, patch: NotePatch) {
@@ -241,6 +315,13 @@ export function useLibrary(onError: (message: string) => void): Library {
         if (!next.tags?.length) delete next.tags
         if (!next.paper) delete next.paper
         setNote(next)
+        if (drafts.has(id)) {
+          // Lined paper or a move is not writing: a draft is stored once it has a title, a tag or a pin.
+          if (isBlankMeta(next)) return
+          drafts.delete(id)
+          guard(track(id, store.putNoteWithDoc(next, { id, content: '' })))
+          return
+        }
         guard(store.putNote(next))
       },
 
@@ -249,7 +330,11 @@ export function useLibrary(onError: (message: string) => void): Library {
         if (!current) return
         const next = { ...current, text, updatedAt: Date.now() }
         setNote(next)
-        await store.putNoteWithDoc(next, { id, content })
+        if (drafts.has(id)) {
+          if (isBlankDoc(content) && isBlankMeta(next)) return
+          drafts.delete(id)
+        }
+        await track(id, store.putNoteWithDoc(next, { id, content }))
       },
 
       getNote: findNote,
@@ -269,10 +354,19 @@ export function useLibrary(onError: (message: string) => void): Library {
       trashNote(id: string) {
         const current = findNote(id)
         if (!current) return
-        const now = Date.now()
-        const next = { ...current, trashedAt: now, updatedAt: now }
-        setNote(next)
-        guard(store.putNote(next))
+        // A note with nothing in it is not kept in the Trash: it goes for good.
+        if (drafts.has(id)) {
+          dropDraft(id)
+          return
+        }
+        if (isBlankMeta(current)) {
+          void storedBlank(id).then((blank) => {
+            if (blank) self.deleteForever([id])
+            else toTrash(id)
+          })
+          return
+        }
+        toTrash(id)
       },
 
       restoreNote(id: string) {
@@ -287,7 +381,8 @@ export function useLibrary(onError: (message: string) => void): Library {
       deleteForever(ids: string[]) {
         const gone = new Set(ids)
         commit({ notes: ref.current.notes.filter((n) => !gone.has(n.id)) })
-        guard(store.deleteNotes(ids))
+        const stored = ids.filter((id) => !drafts.delete(id))
+        if (stored.length) guard(store.deleteNotes(stored))
       },
 
       async reload() {
@@ -298,7 +393,9 @@ export function useLibrary(onError: (message: string) => void): Library {
           seen = edits
           fresh = await read()
         } while (seen !== edits)
-        commit(fresh, false)
+        // Drafts are not stored, so they are carried over.
+        const kept = ref.current.notes.filter((n) => drafts.has(n.id) && !fresh.notes.some((f) => f.id === n.id))
+        commit({ ...fresh, notes: [...fresh.notes, ...kept] }, false)
       },
     }
     return self

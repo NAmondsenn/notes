@@ -13,7 +13,7 @@
   --hover: rgba(29, 29, 27, 0.055);
   --press: rgba(29, 29, 27, 0.1);
   /* The accent can be changed in Settings; every shade of it is worked out from this one colour. */
-  --accent-base: #2f5bd7;
+  --accent-base: #e8590c;
   --accent: var(--accent-base);
   --accent-soft: color-mix(in srgb, var(--accent-base) 11%, #ffffff);
   --accent-ink: color-mix(in srgb, var(--accent-base) 84%, #000000);
@@ -47,8 +47,8 @@
     --line-strong: #414039;
     --hover: rgba(255, 255, 255, 0.07);
     --press: rgba(255, 255, 255, 0.12);
-    --accent: color-mix(in srgb, var(--accent-base) 56%, #ffffff);
-    --accent-soft: color-mix(in srgb, var(--accent-base) 32%, #1c1c1b);
+    --accent: color-mix(in srgb, var(--accent-base) 84%, #ffffff);
+    --accent-soft: color-mix(in srgb, var(--accent-base) 38%, #1c1c1b);
     --accent-ink: color-mix(in srgb, var(--accent-base) 34%, #ffffff);
     --on-accent: #11131a;
     --danger: #f0776d;
@@ -73,8 +73,8 @@
   --line-strong: #414039;
   --hover: rgba(255, 255, 255, 0.07);
   --press: rgba(255, 255, 255, 0.12);
-  --accent: color-mix(in srgb, var(--accent-base) 56%, #ffffff);
-  --accent-soft: color-mix(in srgb, var(--accent-base) 32%, #1c1c1b);
+  --accent: color-mix(in srgb, var(--accent-base) 84%, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--accent-base) 38%, #1c1c1b);
   --accent-ink: color-mix(in srgb, var(--accent-base) 34%, #ffffff);
   --on-accent: #11131a;
   --danger: #f0776d;
@@ -376,9 +376,19 @@ textarea {
 
 .brand {
   flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 9px;
   font-size: 16px;
   font-weight: 680;
   letter-spacing: -0.015em;
+}
+
+.brand-mark {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 6px;
 }
 
 .search {
@@ -496,13 +506,37 @@ textarea {
   margin-bottom: 6px;
 }
 
-/* A subfolder steps right under its parent; past a few levels it stops, so titles keep their room. */
+/*
+ * A subfolder steps right under its parent, with a guide line down its side, and is drawn as a folder in lighter
+ * type, so it can't be mistaken for a subject; past a few levels it stops stepping, so titles keep their room.
+ */
 .nb.is-sub {
-  margin: 0 0 0 12px;
+  margin: 0 0 0 14px;
+  padding-left: 4px;
+  border-left: 1px solid var(--line-strong);
 }
 
 .nb.is-sub.is-capped {
   margin-left: 0;
+}
+
+.nb.is-sub > .nb-row .row-title {
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.nb.is-sub > .nb-row:hover .row-title {
+  color: var(--ink);
+}
+
+.sub-icon {
+  flex: none;
+}
+
+/* A subject heads its group: a touch larger, with room above it. */
+.nb.is-top > .nb-row .row-title {
+  font-size: 14px;
+  font-weight: 680;
 }
 
 /* Carrying a note or a subfolder (see lib/folderDrag.ts): the folder it would land in is outlined. */
@@ -3335,33 +3369,50 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- Tidal study timer ---------- */
+/* ---------- Tidal study timer (in the top bar) ---------- */
+
+.topbar-gap {
+  flex: 1;
+}
+
+.topbar-tidal {
+  display: contents;
+}
 
 .tidal {
-  position: fixed;
-  right: calc(18px + env(safe-area-inset-right));
-  bottom: calc(18px + env(safe-area-inset-bottom));
-  z-index: 35;
+  position: relative;
+  flex: none;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
+  align-items: center;
+  margin: 0 4px;
   font-family: var(--ui-font);
+}
+/* What it opens hangs below the button, lined up with its right edge. */
+.tidal > .tidal-panel,
+.tidal > .study-prompt,
+.tidal > .tidal-error {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 35;
 }
 .tidal-pill {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 4px;
+  padding: 2px;
   border-radius: 999px;
-  background: var(--bar);
-  box-shadow: var(--shadow-pop);
+  background: var(--accent-soft);
+}
+.tidal-pill.is-running,
+.tidal-pill.is-paused {
+  background: var(--hover);
 }
 .tidal-pill button {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 32px;
+  height: 30px;
   border: 0;
   border-radius: 999px;
   background: none;
@@ -3375,7 +3426,7 @@ kbd {
 .tidal-start { padding: 0 14px 0 11px; background: var(--accent) !important; color: var(--on-accent) !important; font-weight: 600; }
 .tidal-start:hover:not(:disabled) { filter: brightness(1.06); }
 .tidal-main { padding: 0 12px 0 10px; }
-.tidal-sub { color: var(--ink-2) !important; font-size: 12.5px !important; }
+.tidal-sub { color: var(--accent-ink) !important; font-size: 12.5px !important; }
 .tidal-icon { width: 32px; justify-content: center; color: var(--ink-2) !important; }
 .tidal-time { font-variant-numeric: tabular-nums; font-weight: 600; }
 .tidal-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
@@ -3439,6 +3490,13 @@ kbd {
 .study-prompt-btn.is-primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .study-prompt-error { margin: 8px 0 0; font-size: 12.5px; color: var(--ink-2); }
 @media print { .tidal { display: none; } }
+/* On a phone the top bar has little room: the button keeps its icon, the clock and the controls. */
+@media (max-width: 640px) {
+  .tidal-label,
+  .tidal-sub,
+  .tidal-name { display: none; }
+  .tidal-start { padding: 0 9px !important; }
+}
 
 /* ---------- Pages view ---------- */
 
@@ -4058,4 +4116,54 @@ kbd {
   .demo-top {
     display: none !important;
   }
+}
+
+/* ---------- Page zoom (top bar) ---------- */
+
+.zoom {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin: 0 2px;
+  border-radius: 8px;
+}
+
+.zoom-btn,
+.zoom-level {
+  display: inline-grid;
+  place-items: center;
+  height: 30px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.zoom-btn {
+  width: 28px;
+}
+
+.zoom-level {
+  min-width: 46px;
+  padding: 0 4px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.zoom-btn:hover:not(:disabled),
+.zoom-level:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.zoom-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* A page zoomed wider than the window scrolls sideways. */
+.canvas.is-zoomed {
+  overflow-x: auto;
 }

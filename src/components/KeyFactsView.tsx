@@ -33,10 +33,13 @@ export function KeyFactsView({
   lib,
   onToggleSidebar,
   onOpenFact,
+  tidalSlot,
 }: {
   folder: Notebook
   lib: Library
   onToggleSidebar: () => void
+  /** Takes the place in the top bar for Tidal's button. */
+  tidalSlot?: (el: HTMLElement | null) => void
   /** Opens a note at one of its facts, by its place in the note. */
   onOpenFact: (noteId: string, index: number) => void
 }) {
@@ -92,6 +95,7 @@ export function KeyFactsView({
           <span className="crumb-title">Key facts</span>
         </div>
         <DemoTopButton />
+        <div className="topbar-tidal" ref={tidalSlot} />
         <span className="status">
           {groups && (
             <span className="status-words">
