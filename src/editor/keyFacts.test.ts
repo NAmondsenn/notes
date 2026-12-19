@@ -369,4 +369,20 @@ describe('key facts', () => {
     expect(list.attrs?.start).toBe(3)
     expect(list.content).toHaveLength(2)
   })
+
+  test('colour, highlight and links pass through, but font size and the link address do not', () => {
+    const ed = make(
+      '<p><span style="color: #d00000; font-size: 20pt">red</span> <mark data-color="#fff3a0" style="background-color: #fff3a0">hi</mark> <a href="https://example.com">site</a> <span style="color: url(x)">bad</span></p><blockquote><p>q</p></blockquote>',
+    )
+    ed.commands.selectAll()
+    ed.commands.toggleKeyFact()
+    const [fact] = readKeyFacts(ed.state.doc)
+    const [p, quote] = fact.content
+    const text = (t: string) => p.content!.find((n) => n.text === t)!
+    expect(text('red').marks).toEqual([{ type: 'textStyle', attrs: { color: '#d00000' } }])
+    expect(text('hi').marks).toEqual([{ type: 'highlight', attrs: { color: '#fff3a0' } }])
+    expect(text('site').marks).toEqual([{ type: 'link' }])
+    expect(text('bad').marks).toBeUndefined()
+    expect(quote.type).toBe('blockquote')
+  })
 })

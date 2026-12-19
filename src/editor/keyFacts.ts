@@ -14,6 +14,24 @@ declare module '@tiptap/core' {
 /** The marks a key fact keeps when it is shown on the Key facts page. */
 const SHOWN_MARKS = new Set(['bold', 'italic', 'underline', 'strike', 'code', 'subscript', 'superscript'])
 
+/** A colour that is safe to put in a style: a hex, rgb/hsl numbers, a name, or a theme variable; never a url or expression. */
+export function safeColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const v = value.trim()
+  if (/^#[0-9a-f]{3,8}$/i.test(v)) return v
+  if (/^(rgb|hsl)a?\([0-9\s.,%/-]+\)$/i.test(v)) return v
+  if (/^[a-z]{3,24}$/i.test(v)) return v
+  if (/^var\(--[a-z0-9-]+\)$/i.test(v)) return v
+  return null
+}
+
+/** A font family list that is safe to put in a style. */
+export function safeFont(value: unknown): string | null {
+  return typeof value === 'string' && /^[\w\s,'"-]{1,120}$/.test(value) ? value.trim() : null
+}
+
+const ALIGNS = new Set(['center', 'right', 'justify'])
+
 /**
  * One key fact: everything marked together, kept as ProseMirror JSON so the Key facts page can
  * show it the way it looks in the note. `from` and `to` span it in the note.
@@ -261,6 +279,8 @@ function clean(nodes: JSONContent[]): JSONContent[] {
       out.push(cleanText(node))
     } else if (node.type === 'hardBreak') {
       out.push({ type: 'hardBreak' })
+    } else if (node.type === 'horizontalRule') {
+      out.push({ type: 'horizontalRule' })
     } else if (node.type === 'mathInline') {
       out.push({ type: 'mathInline', attrs: { tex: String(node.attrs?.tex ?? '') } })
     } else if (node.type === 'mathBlock') {
@@ -276,7 +296,22 @@ function clean(nodes: JSONContent[]): JSONContent[] {
 }
 
 function cleanText(node: JSONContent): JSONContent {
-  const marks = (node.marks ?? []).filter((m) => SHOWN_MARKS.has(m.type)).map((m) => ({ type: m.type }))
+  const marks: { type: string; attrs?: Record<string, unknown> }[] = []
+  for (const m of node.marks ?? []) {
+    if (SHOWN_MARKS.has(m.type)) marks.push({ type: m.type })
+    // Highlight and text colour and font; the size is left out so a fact reads evenly.
+    else if (m.type === 'highlight') {
+      const color = safeColor(m.attrs?.color)
+      if (color) marks.push({ type: 'highlight', attrs: { color } })
+    } else if (m.type === 'textStyle') {
+      const attrs: Record<string, unknown> = {}
+      const color = safeColor(m.attrs?.color)
+      const fontFamily = safeFont(m.attrs?.fontFamily)
+      if (color) attrs.color = color
+      if (fontFamily) attrs.fontFamily = fontFamily
+      if (Object.keys(attrs).length) marks.push({ type: 'textStyle', attrs })
+    } else if (m.type === 'link') marks.push({ type: 'link' })
+  }
   return marks.length ? { type: 'text', text: node.text ?? '', marks } : { type: 'text', text: node.text ?? '' }
 }
 
@@ -300,6 +335,7 @@ function keptAttrs(node: JSONContent): { attrs?: Record<string, unknown> } {
   const a = node.attrs ?? {}
   const kept: Record<string, unknown> = {}
   if (node.type === 'heading' && a.level != null) kept.level = a.level
+  if ((node.type === 'paragraph' || node.type === 'heading') && ALIGNS.has(a.textAlign as string)) kept.textAlign = a.textAlign
   if (node.type === 'orderedList' && a.start != null && a.start !== 1) kept.start = a.start
   if (node.type === 'taskItem') kept.checked = !!a.checked
   return Object.keys(kept).length ? { attrs: kept } : {}

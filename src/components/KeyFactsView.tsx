@@ -8,7 +8,8 @@ import { folderPath, subtreeIds } from '../lib/folders'
 import type { Library } from '../lib/library'
 import type { NoteMeta, Notebook } from '../lib/types'
 import { extensions } from '../editor/extensions'
-import { readKeyFacts, type KeyFactItem } from '../editor/keyFacts'
+import { isDark } from '../lib/color'
+import { readKeyFacts, safeColor, safeFont, type KeyFactItem } from '../editor/keyFacts'
 import { DemoTopButton } from './DemoSignIn'
 
 let schema: Schema | null = null
@@ -189,6 +190,11 @@ function Nodes({ nodes }: { nodes: JSONContent[] }) {
   )
 }
 
+function alignOf(node: JSONContent): { textAlign: 'center' | 'right' | 'justify' } | undefined {
+  const a = node.attrs?.textAlign
+  return a === 'center' || a === 'right' || a === 'justify' ? { textAlign: a } : undefined
+}
+
 function Node({ node }: { node: JSONContent }) {
   const kids = node.content ? <Nodes nodes={node.content} /> : null
   switch (node.type) {
@@ -197,6 +203,23 @@ function Node({ node }: { node: JSONContent }) {
       for (const mark of node.marks ?? []) {
         const Tag = TAGS[mark.type] as 'strong' | undefined
         if (Tag) out = <Tag>{out}</Tag>
+        else if (mark.type === 'highlight') {
+          const color = safeColor(mark.attrs?.color)
+          if (color) out = <mark className="kf-mark" style={{ backgroundColor: color, color: isDark(color) ? '#ffffff' : '#1d1d1b' }}>{out}</mark>
+        } else if (mark.type === 'textStyle') {
+          const color = safeColor(mark.attrs?.color)
+          const fontFamily = safeFont(mark.attrs?.fontFamily)
+          if (color || fontFamily) {
+            out = (
+              <span className="kf-colour" style={{ color: color ?? undefined, fontFamily: fontFamily ?? undefined }}>
+                {out}
+              </span>
+            )
+          }
+        } else if (mark.type === 'link') {
+          // Not an anchor: the whole fact is a button.
+          out = <span className="kf-link">{out}</span>
+        }
       }
       return <>{out}</>
     }
@@ -215,7 +238,13 @@ function Node({ node }: { node: JSONContent }) {
       )
     }
     case 'heading':
-      return <div className="kf-h">{kids}</div>
+      return <div className="kf-h" style={alignOf(node)}>{kids}</div>
+    case 'blockquote':
+      return <blockquote className="kf-quote">{kids}</blockquote>
+    case 'horizontalRule':
+      return <hr />
+    case 'paragraph':
+      return <div style={alignOf(node)}>{kids}</div>
     case 'bulletList':
       return <ul>{kids}</ul>
     case 'orderedList':
