@@ -272,6 +272,44 @@ describe('key facts', () => {
     expect(ed.view.dom.querySelectorAll('img.kf-picked')).toHaveLength(0)
   })
 
+  test('shift-click on a second picture selects both, and one marking makes them one fact', () => {
+    const ed = make(`<p>Above</p><img src="${SRC}"><img src="${SRC}"><p>Below</p>`)
+    const pics: { node: PMNode; pos: number }[] = []
+    ed.state.doc.forEach((node, pos) => {
+      if (node.type.name === 'image') pics.push({ node, pos })
+    })
+    ed.view.dispatch(ed.state.tr.setSelection(NodeSelection.create(ed.state.doc, pics[0].pos)))
+    const click = new MouseEvent('click', { shiftKey: true })
+    let handled = false
+    ed.view.someProp('handleClickOn', (f) => {
+      handled = f(ed.view, pics[1].pos + 1, pics[1].node, pics[1].pos, click, true) || handled
+      return handled
+    })
+    expect(handled).toBe(true)
+    // Both pictures look selected, and no text is taken in.
+    expect(ed.view.dom.querySelectorAll('img.kf-picked')).toHaveLength(2)
+    const { from, to } = ed.state.selection
+    expect(ed.state.doc.textBetween(from, to)).toBe('')
+    ed.commands.toggleKeyFact()
+    const facts = readKeyFacts(ed.state.doc)
+    expect(facts).toHaveLength(1)
+    expect(facts[0].content.filter((n) => n.type === 'image')).toHaveLength(2)
+  })
+
+  test('a plain click on a picture still just selects it', () => {
+    const ed = make(`<p>Above</p><img src="${SRC}"><img src="${SRC}"><p>Below</p>`)
+    let second = -1
+    ed.state.doc.forEach((node, pos) => {
+      if (node.type.name === 'image') second = pos
+    })
+    let handled = false
+    ed.view.someProp('handleClickOn', (f) => {
+      handled = f(ed.view, second + 1, ed.state.doc.nodeAt(second)!, second, new MouseEvent('click'), true) || handled
+      return handled
+    })
+    expect(handled).toBe(false)
+  })
+
   test('a lone picture inside a quote is a node selection', () => {
     const ed = make(`<blockquote><p>Said</p><img src="${SRC}"></blockquote>`)
     markImages(ed)

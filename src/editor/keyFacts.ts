@@ -1,7 +1,7 @@
 import { Mark, mergeAttributes, type Editor, type JSONContent } from '@tiptap/core'
 import type { Node as PMNode, MarkType, ResolvedPos } from '@tiptap/pm/model'
-import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
-import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { NodeSelection, Plugin, PluginKey, Selection, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Overlay } from '../ink/model'
 
 declare module '@tiptap/core' {
@@ -103,7 +103,7 @@ export const KeyFact = Mark.create({
   },
 
   addProseMirrorPlugins() {
-    return [pickedPictures]
+    return [pickedPictures, picturesTogether]
   },
 })
 
@@ -137,6 +137,60 @@ const pickedPictures = new Plugin<DecorationSet>({
     decorations: (state) => picked.getState(state),
   },
 })
+
+/**
+ * Pictures next to each other have no text to drag across, so Shift-click on a picture stretches the selection to
+ * take it in (as far as the text on either side, never into it). Pictures inside a selection are drawn as selected,
+ * so it shows; marking it then makes one fact of them all.
+ */
+const picturesTogether = new Plugin({
+  props: {
+    handleClickOn(view, _pos, node, nodePos, event, direct) {
+      if (!direct || !event.shiftKey || node.type.name !== 'image') return false
+      return stretchToPicture(view, nodePos)
+    },
+    handleDOMEvents: {
+      // In a browser ProseMirror leaves a shift-press to the browser, which can't stretch a selection over a
+      // picture, so it is caught on the way down.
+      mousedown(view, event) {
+        const target = event.target as HTMLElement | null
+        if (!event.shiftKey || event.button !== 0 || target?.nodeName !== 'IMG' || !view.dom.contains(target)) return false
+        let pos = view.posAtDOM(target, 0)
+        if (view.state.doc.nodeAt(pos)?.type.name !== 'image') pos -= 1
+        if (pos < 0 || view.state.doc.nodeAt(pos)?.type.name !== 'image') return false
+        if (!stretchToPicture(view, pos)) return false
+        event.preventDefault()
+        view.focus()
+        return true
+      },
+    },
+    decorations(state) {
+      const { selection, doc } = state
+      if (selection.empty || selection instanceof NodeSelection) return null
+      const marks: Decoration[] = []
+      doc.nodesBetween(selection.from, selection.to, (node, pos) => {
+        if (node.type.name === 'image' && pos >= selection.from && pos + node.nodeSize <= selection.to) {
+          marks.push(Decoration.node(pos, pos + node.nodeSize, { class: 'kf-picked' }))
+        }
+      })
+      return marks.length ? DecorationSet.create(doc, marks) : null
+    },
+  },
+})
+
+function stretchToPicture(view: EditorView, nodePos: number): boolean {
+  const { doc, selection } = view.state
+  const node = doc.nodeAt(nodePos)
+  if (!node) return false
+  const from = Math.min(selection.from, nodePos)
+  const to = Math.max(selection.to, nodePos + node.nodeSize)
+  // Out to the nearest places text can sit: the end of the line before and the start of the line after.
+  const start = Selection.findFrom(doc.resolve(from), -1, true)
+  const end = Selection.findFrom(doc.resolve(to), 1, true)
+  if (!start || !end) return false
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, start.from, end.to)))
+  return true
+}
 
 /** Where the first picture is in a stretch with no text in it, or -1 if it has text. */
 function picturesOnly(doc: PMNode, from: number, to: number): number {
