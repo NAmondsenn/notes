@@ -102,8 +102,9 @@ const NoteImage = Image.extend({
       /** Picked out for the Key facts page (see keyFacts.ts). */
       keyFact: {
         default: null,
-        parseHTML: (el) => (el.hasAttribute('data-key-fact') ? true : null),
-        renderHTML: (attrs) => (attrs.keyFact ? { 'data-key-fact': '' } : {}),
+        // The group id of the marking, or `true` for a picture marked before groups.
+        parseHTML: (el) => (el.hasAttribute('data-key-fact') ? el.getAttribute('data-key-fact') || true : null),
+        renderHTML: (attrs) => (attrs.keyFact ? { 'data-key-fact': typeof attrs.keyFact === 'string' ? attrs.keyFact : '' } : {}),
       },
     }
   },

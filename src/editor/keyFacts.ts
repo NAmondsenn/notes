@@ -57,12 +57,23 @@ export const KeyFact = Mark.create({
   // Outside the other marks, so one fact stays one stretch across bold, links and colour.
   priority: 1100,
 
+  addAttributes() {
+    return {
+      /** Which marking made this: touching stretches with different ids are different facts. Null on marks made before groups. */
+      id: {
+        default: null,
+        parseHTML: (el) => el.getAttribute('data-key-fact') || null,
+        renderHTML: (attrs) => ({ 'data-key-fact': attrs.id ?? '' }),
+      },
+    }
+  },
+
   parseHTML() {
     return [{ tag: 'span[data-key-fact]' }]
   },
 
   renderHTML({ HTMLAttributes }) {
-    return ['span', mergeAttributes(HTMLAttributes, { 'data-key-fact': '', class: 'key-fact' }), 0]
+    return ['span', mergeAttributes(HTMLAttributes, { class: 'key-fact' }), 0]
   },
 
   addCommands() {
@@ -127,13 +138,29 @@ function picturesOnly(doc: PMNode, from: number, to: number): number {
   return text ? -1 : first
 }
 
+/** A fresh group id for one marking action. */
+function newGroupId(): string {
+  const c = globalThis.crypto
+  if (c?.randomUUID) return c.randomUUID()
+  return Math.random().toString(36).slice(2) + Date.now().toString(36)
+}
+
+/** The group a marked picture belongs to: its id, or null for one marked before groups (where it was `true`). */
+export const pictureGroup = (keyFact: unknown): string | null => (typeof keyFact === 'string' && keyFact ? keyFact : null)
+
+/** The group of a mark on text. */
+const markGroup = (marks: readonly { type: { name: string }; attrs: Record<string, unknown> }[]): string | null => {
+  const m = marks.find((x) => x.type.name === 'keyFact')
+  return typeof m?.attrs.id === 'string' && m.attrs.id ? m.attrs.id : null
+}
+
 function toggleKeyFact(state: EditorState, tr: Transaction, type: MarkType, apply: boolean): boolean {
   const { selection, doc } = state
   // A picture on its own.
   if (selection instanceof NodeSelection) {
     const node = selection.node
     if (node.type.name !== 'image') return false
-    if (apply) tr.setNodeMarkup(selection.from, null, { ...node.attrs, keyFact: node.attrs.keyFact ? null : true })
+    if (apply) tr.setNodeMarkup(selection.from, null, { ...node.attrs, keyFact: node.attrs.keyFact ? null : newGroupId() })
     return true
   }
   // The caret in a key fact: the whole fact stops being one.
@@ -148,12 +175,14 @@ function toggleKeyFact(state: EditorState, tr: Transaction, type: MarkType, appl
   if (!ranges.some((r) => hasTarget(doc, r.from, r.to, type))) return false
   if (!apply) return true
   const on = !ranges.every((r) => allKeyFacts(doc, r.from, r.to, type))
+  // Everything marked in one action, including parts that were marked already, becomes one fact.
+  const id = newGroupId()
   for (const { from, to } of ranges) {
-    if (on) tr.addMark(from, to, type.create())
+    if (on) tr.addMark(from, to, type.create({ id }))
     else tr.removeMark(from, to, type)
     doc.nodesBetween(from, to, (node, pos) => {
-      if (node.type.name === 'image' && !!node.attrs.keyFact !== on) {
-        tr.setNodeMarkup(pos, null, { ...node.attrs, keyFact: on ? true : null })
+      if (node.type.name === 'image' && (on || node.attrs.keyFact)) {
+        tr.setNodeMarkup(pos, null, { ...node.attrs, keyFact: on ? id : null })
       }
     })
   }
@@ -182,11 +211,11 @@ function allKeyFacts(doc: PMNode, from: number, to: number, type: MarkType): boo
   return all
 }
 
-/** The stretch of a mark that a position is in or beside, within its paragraph. */
+/** The stretch of a mark (of one group) that a position is in or beside, within its paragraph. */
 function markRange(doc: PMNode, pos: number, type: MarkType): { from: number; to: number } | null {
   const $pos = doc.resolve(pos)
   let at = $pos.start()
-  let run: { from: number; to: number } | null = null
+  let run: { from: number; to: number; id: string | null } | null = null
   let found: { from: number; to: number } | null = null
   $pos.parent.forEach((child) => {
     const childFrom = at
@@ -195,8 +224,9 @@ function markRange(doc: PMNode, pos: number, type: MarkType): { from: number; to
       run = null
       return
     }
-    if (run) run.to = at
-    else run = { from: childFrom, to: at }
+    const id = markGroup(child.marks)
+    if (run && run.id === id) run.to = at
+    else run = { from: childFrom, to: at, id }
     // The same object, so it keeps growing to the end of the run.
     if (!found && pos >= run.from && pos <= run.to) found = run
   })
@@ -216,20 +246,22 @@ const TABLE_PARTS = new Set(['table', 'tableRow', 'tableCell', 'tableHeader'])
 export function readKeyFacts(doc: PMNode): KeyFactItem[] {
   const items: KeyFactItem[] = []
   let heading: string | null = null
-  let current: { from: number; to: number; heading: string | null } | null = null
+  let current: { from: number; to: number; heading: string | null; group: string | null } | null = null
   const close = () => {
     if (!current) return
     const item = makeItem(doc, current)
     if (item) items.push(item)
     current = null
   }
-  const extend = (from: number, to: number) => {
-    if (!current) current = { from, to, heading }
+  // A different group ends the fact, however close the next one sits.
+  const extend = (from: number, to: number, group: string | null) => {
+    if (current && current.group !== group) close()
+    if (!current) current = { from, to, heading, group }
     else current.to = to
   }
   const walk = (node: PMNode, pos: number) => {
     if (node.type.name === 'image') {
-      if (node.attrs.keyFact && node.attrs.src) extend(pos, pos + node.nodeSize)
+      if (node.attrs.keyFact && node.attrs.src) extend(pos, pos + node.nodeSize, pictureGroup(node.attrs.keyFact))
       else close()
       return
     }
@@ -239,13 +271,14 @@ export function readKeyFacts(doc: PMNode): KeyFactItem[] {
       node.forEach((child, offset) => {
         const at = pos + 1 + offset
         const marked = isKeyFact(child.marks)
+        const group = markGroup(child.marks)
         if (child.isText) {
-          if (marked) extend(at, at + child.nodeSize)
+          if (marked) extend(at, at + child.nodeSize, group)
           // Inline code cannot carry the mark, so it joins a fact rather than ending it.
           else if (/\S/.test(child.text ?? '') && !child.marks.some((m) => m.type.name === 'code')) close()
         } else if (child.type.name === 'hardBreak') {
-          if (marked) extend(at, at + child.nodeSize)
-        } else if (marked) extend(at, at + child.nodeSize)
+          if (marked) extend(at, at + child.nodeSize, group)
+        } else if (marked) extend(at, at + child.nodeSize, group)
         else close()
       })
       // Read after the line, so a marked heading is a fact under the heading before it.

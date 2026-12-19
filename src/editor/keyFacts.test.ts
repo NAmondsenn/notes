@@ -37,7 +37,7 @@ describe('key facts', () => {
     select(ed, 'fetches, decodes and executes')
     expect(ed.commands.toggleKeyFact()).toBe(true)
     expect(texts(ed)).toEqual(['fetches, decodes and executes'])
-    expect(ed.getHTML()).toContain('<span data-key-fact="" class="key-fact">fetches, decodes and executes</span>')
+    expect(ed.getHTML()).toMatch(/<span data-key-fact="[^"]+" class="key-fact">fetches, decodes and executes<\/span>/)
     ed.commands.toggleKeyFact()
     expect(texts(ed)).toEqual([])
   })
@@ -255,7 +255,9 @@ describe('key facts', () => {
 
   test('a fact of only pictures shows every picture as selected', () => {
     const ed = make(`<p>Before</p><img src="${SRC}"><img src="${SRC}"><p>After</p>`)
-    markImages(ed)
+    // Both pictures in one marking, from the end of "Before" to the start of "After".
+    ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(ed.state.doc, 7, 11)))
+    ed.commands.toggleKeyFact()
     const { facts, warnings } = selectNth(ed, 0)
     expect(facts).toHaveLength(1)
     expect(facts[0].picture).toBe(false)
@@ -281,18 +283,14 @@ describe('key facts', () => {
   test('a fact of text then a picture, and of a picture then text, select as text without warnings', () => {
     const ed = make(`<p>Defined by:</p><img src="${SRC}"><p>Unmarked</p><img src="${SRC}"><p>After picture</p>`)
     // Mark "Defined by:" and the first picture, then the second picture and "After picture".
-    ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(ed.state.doc, 1, 12)))
-    ed.commands.toggleKeyFact()
-    const doc = ed.state.doc
+    // Each is one marking, from the text across the picture to the start or end of the neighbouring line.
     const images: number[] = []
-    doc.descendants((n, p) => {
+    ed.state.doc.descendants((n, p) => {
       if (n.type.name === 'image') images.push(p)
     })
-    ed.view.dispatch(ed.state.tr.setSelection(NodeSelection.create(ed.state.doc, images[0])))
+    ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(ed.state.doc, 1, images[0] + 2)))
     ed.commands.toggleKeyFact()
-    select(ed, 'After picture')
-    ed.commands.toggleKeyFact()
-    ed.view.dispatch(ed.state.tr.setSelection(NodeSelection.create(ed.state.doc, images[1])))
+    ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(ed.state.doc, images[1] - 1, ed.state.doc.content.size - 1)))
     ed.commands.toggleKeyFact()
     for (const n of [0, 1]) {
       const { facts, warnings } = selectNth(ed, n)
@@ -401,5 +399,108 @@ describe('key facts', () => {
     expect(text('site').marks).toEqual([{ type: 'link' }])
     expect(text('bad').marks).toBeUndefined()
     expect(quote.type).toBe('blockquote')
+  })
+
+  describe('each marking is its own fact', () => {
+    const imagePos = (ed: Editor) => {
+      let pos = -1
+      ed.state.doc.descendants((node, p) => {
+        if (node.type.name === 'image') pos = p
+      })
+      return pos
+    }
+
+    test('two touching paragraphs marked in two actions are two facts', () => {
+      const ed = make('<p>First</p><p>Second</p>')
+      select(ed, 'First')
+      ed.commands.toggleKeyFact()
+      select(ed, 'Second')
+      ed.commands.toggleKeyFact()
+      expect(texts(ed)).toEqual(['First', 'Second'])
+    })
+
+    test('a picture marked on its own right after a marked paragraph is two facts', () => {
+      const ed = make(`<p>Caption</p><img src="${SRC}">`)
+      select(ed, 'Caption')
+      ed.commands.toggleKeyFact()
+      ed.view.dispatch(ed.state.tr.setSelection(NodeSelection.create(ed.state.doc, imagePos(ed))))
+      ed.commands.toggleKeyFact()
+      const facts = readKeyFacts(ed.state.doc)
+      expect(facts).toHaveLength(2)
+      expect(facts[1].picture).toBe(true)
+    })
+
+    test('one selection across paragraphs, a list and a picture is one fact', () => {
+      const ed = make(`<p>Intro</p><ul><li><p>one</p></li><li><p>two</p></li></ul><img src="${SRC}"><p>End</p>`)
+      ed.commands.selectAll()
+      ed.commands.toggleKeyFact()
+      expect(readKeyFacts(ed.state.doc)).toHaveLength(1)
+    })
+
+    test('old marks with no id stay one fact where they touch', () => {
+      const ed = make(`<p><span data-key-fact="">Old one</span></p><p><span data-key-fact="">Old two</span></p><img src="${SRC}" data-key-fact="">`)
+      expect(imagePos(ed)).toBeGreaterThan(0)
+      expect(ed.state.doc.nodeAt(imagePos(ed))!.attrs.keyFact).toBe(true)
+      expect(readKeyFacts(ed.state.doc)).toHaveLength(1)
+    })
+
+    test('a new fact next to an old one is a separate fact', () => {
+      const ed = make('<p><span data-key-fact="">Old</span></p><p>New</p>')
+      select(ed, 'New')
+      ed.commands.toggleKeyFact()
+      expect(texts(ed)).toEqual(['Old', 'New'])
+    })
+
+    test('marking again across two touching facts and a gap joins them into one', () => {
+      const ed = make(`<p>First</p><p>gap</p><p>Second</p>`)
+      select(ed, 'First')
+      ed.commands.toggleKeyFact()
+      select(ed, 'Second')
+      ed.commands.toggleKeyFact()
+      expect(texts(ed)).toEqual(['First', 'Second'])
+      ed.commands.selectAll()
+      ed.commands.toggleKeyFact()
+      const facts = readKeyFacts(ed.state.doc)
+      expect(facts).toHaveLength(1)
+      expect(keyFactText(facts[0])).toBe('First gap Second')
+    })
+
+    test('the caret in one of two touching facts unmarks only that fact', () => {
+      const ed = make('<p>First</p><p>Second</p>')
+      select(ed, 'First')
+      ed.commands.toggleKeyFact()
+      select(ed, 'Second')
+      ed.commands.toggleKeyFact()
+      select(ed, 'First')
+      ed.commands.setTextSelection(ed.state.selection.from + 2)
+      expect(ed.commands.toggleKeyFact()).toBe(true)
+      expect(texts(ed)).toEqual(['Second'])
+    })
+
+    test('the caret removes the whole fact across bold, but not a touching fact in the same line', () => {
+      const ed = make('<p>An <strong>ALU</strong> adds.Then</p>')
+      ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(ed.state.doc, 1, 1 + 'An ALU adds.'.length)))
+      ed.commands.toggleKeyFact()
+      select(ed, 'Then')
+      ed.commands.toggleKeyFact()
+      select(ed, 'ALU')
+      ed.commands.setTextSelection(ed.state.selection.from + 1)
+      ed.commands.toggleKeyFact()
+      expect(texts(ed)).toEqual(['Then'])
+    })
+
+    test('two touching facts survive getHTML and setContent as two, for text and pictures', () => {
+      const ed = make(`<p>First</p><p>Second</p><img src="${SRC}">`)
+      select(ed, 'First')
+      ed.commands.toggleKeyFact()
+      select(ed, 'Second')
+      ed.commands.toggleKeyFact()
+      ed.view.dispatch(ed.state.tr.setSelection(NodeSelection.create(ed.state.doc, imagePos(ed))))
+      ed.commands.toggleKeyFact()
+      expect(texts(ed)).toEqual(['First', 'Second', 'Picture'])
+      const html = ed.getHTML()
+      ed.commands.setContent(html)
+      expect(texts(ed)).toEqual(['First', 'Second', 'Picture'])
+    })
   })
 })
