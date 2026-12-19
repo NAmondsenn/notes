@@ -741,7 +741,7 @@ function NoteEditor({
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         onRevealed?.()
-        const item = readKeyFacts(editor.state.doc)[revealFact]
+        const item = readKeyFacts(editor.state.doc, { pages: false })[revealFact]
         if (!item) return
         selectKeyFact(editor, item, !narrow)
         const box =

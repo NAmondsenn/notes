@@ -256,9 +256,10 @@ const TABLE_PARTS = new Set(['table', 'tableRow', 'tableCell', 'tableHeader'])
  * across paragraphs, bullets, headings, empty lines, line breaks and spaces, and ends at unmarked
  * words, an unmarked picture or a table. Each notes the heading it is under.
  */
-export function readKeyFacts(doc: PMNode): KeyFactItem[] {
+export function readKeyFacts(doc: PMNode, { pages = true }: { pages?: boolean } = {}): KeyFactItem[] {
   const items: KeyFactItem[] = []
-  const overlay = freeItems(doc)
+  // The editor only needs where the facts are, so it skips laying out the ones with free items beside them.
+  const overlay = pages ? freeItems(doc) : NO_ITEMS
   let heading: string | null = null
   let current: { from: number; to: number; heading: string | null; group: string | null } | null = null
   const close = () => {
@@ -310,7 +311,7 @@ export function readKeyFacts(doc: PMNode): KeyFactItem[] {
   return items
 }
 
-function makeItem(doc: PMNode, span: { from: number; to: number; heading: string | null }, overlay: Overlay[]): KeyFactItem | null {
+function makeItem(doc: PMNode, span: { from: number; to: number; heading: string | null }, overlay: FreeItems): KeyFactItem | null {
   const content = sliceOf(doc, span.from, span.to)
   const cleaned = collapse(clean(content))
   // A fact of nothing but spaces is a slip, not a fact.
@@ -346,9 +347,11 @@ function isOverlay(value: unknown): value is Overlay {
 }
 
 /** The note's free pictures and pen strokes that sit beside a block: pinned ones have lost theirs for now. */
-function freeItems(doc: PMNode): Overlay[] {
+function freeItems(doc: PMNode): FreeItems {
   const value = doc.attrs.overlay as unknown
-  return Array.isArray(value) ? value.filter((o): o is Overlay => isOverlay(o) && !o.pin) : []
+  if (!Array.isArray(value) || !value.length) return NO_ITEMS
+  const list = value.filter((o): o is Overlay => isOverlay(o) && !o.pin)
+  return { list, anchors: new Set(list.map((o) => o.a)) }
 }
 
 /** Where a block's words, pictures and formulas start and end: spaces and line breaks don't count. Null when it has none. */
@@ -393,14 +396,22 @@ export function freeItemsFor(doc: PMNode, from: number, to: number): Overlay[] {
   return itemsInside(doc, from, to, freeItems(doc)).items
 }
 
-function itemsInside(doc: PMNode, from: number, to: number, overlay: Overlay[]) {
-  if (!overlay.length) return { items: [], anchors: new Map<string, { from: number; to: number }>() }
-  const anchors = anchorsInside(doc, from, to, new Set(overlay.map((o) => o.a)))
-  return { items: overlay.filter((o) => anchors.has(o.a)), anchors }
+/** The note's free items with the ids of the blocks they are anchored to, worked out once per note. */
+interface FreeItems {
+  list: Overlay[]
+  anchors: ReadonlySet<string>
+}
+
+const NO_ITEMS: FreeItems = { list: [], anchors: new Set() }
+
+function itemsInside(doc: PMNode, from: number, to: number, overlay: FreeItems) {
+  if (!overlay.list.length) return { items: [], anchors: new Map<string, { from: number; to: number }>() }
+  const anchors = anchorsInside(doc, from, to, overlay.anchors)
+  return { items: anchors.size ? overlay.list.filter((o) => anchors.has(o.a)) : [], anchors }
 }
 
 /** The fact laid out like the note, when it has free items beside it; null when it has none or holds a table. */
-function pageOf(doc: PMNode, from: number, to: number, overlay: Overlay[]): FactPage | null {
+function pageOf(doc: PMNode, from: number, to: number, overlay: FreeItems): FactPage | null {
   const { items, anchors } = itemsInside(doc, from, to, overlay)
   if (!items.length) return null
   // Out to the whole of each anchor block, which adds only its spaces and empty lines: they shape the layout.

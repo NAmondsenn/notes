@@ -577,6 +577,13 @@ describe('free pictures and handwriting beside a fact', () => {
     expect(facts[0].page!.content[0].content![0].content![0].content![0].marks).toContainEqual({ type: 'textStyle', attrs: { fontSize: '18pt' } })
   })
 
+  test('the editor, which only needs where facts are, can skip laying them out', () => {
+    const d = doc([picture('p1', 'L1')])
+    const [plain] = readKeyFacts(d, { pages: false })
+    expect(plain.page).toBeUndefined()
+    expect(plain).toEqual({ ...readKeyFacts(d)[0], page: undefined })
+  })
+
   test('a malformed overlay item is ignored', () => {
     const facts = readKeyFacts(doc([{ t: 'i', id: 'bad', a: 'L1', x: 'no', y: 0, w: 1, h: 1, src: SRC }, picture('p1', 'L1')]))
     expect(facts[0].page?.items.map((o) => o.id)).toEqual(['p1'])

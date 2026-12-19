@@ -54,7 +54,7 @@ export function KeyFactMarks({
       const doc = editor.state.doc
       if (doc !== read) {
         read = doc
-        facts = readKeyFacts(doc)
+        facts = readKeyFacts(doc, { pages: false })
       }
       const top = wrap.getBoundingClientRect().top
       const canvasTop = canvas.getBoundingClientRect().top - canvas.scrollTop

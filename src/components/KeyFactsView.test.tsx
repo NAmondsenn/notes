@@ -201,6 +201,39 @@ describe('a fact with free pictures and handwriting', () => {
     expect(host.querySelector('.kf-ink-over .kf-missing')?.textContent).toContain('Picture still on its way to this device')
   })
 
+  test('a wrapped picture in a top-level paragraph gets no bullet room from the list the fact sits in', () => {
+    restore.forEach((r) => r())
+    // Laid out this time: every block a full column wide from the column's left.
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => ({ x: 0, y: 0, top: 0, left: 0, right: 626, bottom: 0, width: 626, height: 0, toJSON: () => ({}) }) as DOMRect,
+    )
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains('kf-page-doc') ? 626 : 0
+      },
+    })
+    restore = [() => rect.mockRestore(), () => delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth]
+    // As on the Key facts page, where every fact is an item of a list.
+    const item = document.createElement('li')
+    host.append(item)
+    const inner = createRoot(item)
+    const wrap = { ...pic, x: 20, y: 0, a: 'P1', l: 'w' as const }
+    act(() =>
+      inner.render(
+        createElement(KeyFactsBlock, {
+          fact: { ...fact, page: { content: [{ type: 'paragraph', attrs: { bid: 'P1' }, content: [{ type: 'text', text: 'Around it' }] }], items: [wrap] } },
+          onOpen: () => {},
+        }),
+      ),
+    )
+    const float = item.querySelector('img.kf-wrap-float') as HTMLImageElement
+    // On the left of a plain paragraph: the note's gap of 14 beside it, not 14 plus 12 for bullets.
+    expect(float.style.float).toBe('left')
+    expect(float.style.marginRight).toBe('14px')
+    act(() => inner.unmount())
+  })
+
   test('a wrapped picture floats at the start of its paragraph', () => {
     const wrap = { ...pic, x: 500, a: 'P1', l: 'w' as const }
     show({

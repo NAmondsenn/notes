@@ -133,7 +133,10 @@ export function KeyFactPage({ page, onOpen }: { page: FactPage; onOpen: () => vo
           const block = el.parentElement
           if (!picture || !block) return
           const box = block.getBoundingClientRect()
-          const host = { left: round1((box.left - origin.left) / scale), width: round1(box.width / scale), listed: block.closest('li') != null }
+          // Only a list in the fact itself: the Key facts page holds every fact in a list item of its own.
+          const item = block.closest('li')
+          const listed = item != null && doc.contains(item)
+          const host = { left: round1((box.left - origin.left) / scale), width: round1(box.width / scale), listed }
           const style = floatStyle(picture, host)
           if (el.dataset.style !== style) {
             el.dataset.style = style
