@@ -105,7 +105,7 @@ export function KeyFactMarks({
           <div className="kf-dots" aria-hidden="true" data-ink-ui="">
             {dots.map(({ at, group }) => (
               <button
-                key={`${group[0].item.kind}${at}`}
+                key={`${group[0].item.from}-${at}`}
                 type="button"
                 tabIndex={-1}
                 className="kf-dot"
@@ -123,7 +123,7 @@ export function KeyFactMarks({
           <nav className="kf-rail" aria-label="Key facts in this note" style={{ right: gutter + 3 }}>
             {ticks.map(({ at, group }) => (
               <button
-                key={`${group[0].item.kind}${at}`}
+                key={`${group[0].item.from}-${at}`}
                 type="button"
                 className="kf-tick"
                 style={{ top: at }}
@@ -140,11 +140,12 @@ export function KeyFactMarks({
   )
 }
 
-/** The fact's first line on screen: the picture, or the start of the text. */
+/** The fact's first line on screen: its picture, or the start of its text. */
 function boxOf(editor: Editor, item: KeyFactItem): { top: number; bottom: number } | null {
   try {
-    if (item.kind === 'image') {
-      const dom = editor.view.nodeDOM(item.pos)
+    const first = item.content[0]
+    if (first?.type === 'image') {
+      const dom = editor.view.nodeDOM(item.from)
       return dom instanceof HTMLElement ? dom.getBoundingClientRect() : null
     }
     return editor.view.coordsAtPos(Math.min(item.from + 1, item.to))

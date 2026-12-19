@@ -8,7 +8,7 @@ import { folderPath, subtreeIds } from '../lib/folders'
 import type { Library } from '../lib/library'
 import type { NoteMeta, Notebook } from '../lib/types'
 import { extensions } from '../editor/extensions'
-import { readKeyFacts, type KeyFactItem, type KeyFactRun } from '../editor/keyFacts'
+import { readKeyFacts, type KeyFactItem } from '../editor/keyFacts'
 import { DemoTopButton } from './DemoSignIn'
 
 let schema: Schema | null = null
@@ -138,22 +138,7 @@ export function KeyFactsView({
                           <li className="kf-heading">{fact.heading}</li>
                         )}
                         <li className="kf-item">
-                          <button
-                            type="button"
-                            className={fact.kind === 'image' ? 'kf-fact is-picture' : 'kf-fact'}
-                            title="Show in the note"
-                            onClick={() => onOpenFact(group.note.id, index)}
-                          >
-                            {fact.kind === 'image' ? (
-                              fact.src.startsWith(ASSET_PREFIX) ? (
-                                <span className="kf-missing">Picture still on its way to this device</span>
-                              ) : (
-                                <img src={fact.src} alt="" loading="lazy" />
-                              )
-                            ) : (
-                              fact.runs.map((run, i) => <Run key={i} run={run} />)
-                            )}
-                          </button>
+                          <KeyFactsBlock fact={fact} onOpen={() => onOpenFact(group.note.id, index)} />
                         </li>
                       </Fragment>
                     ))}
@@ -185,11 +170,73 @@ const TAGS: Record<string, string> = {
   superscript: 'sup',
 }
 
-function Run({ run }: { run: KeyFactRun }) {
-  let out: ReactNode = run.text
-  for (const mark of run.marks) {
-    const Tag = TAGS[mark] as 'strong'
-    if (Tag) out = <Tag>{out}</Tag>
+/** One fact, shown the way it looks in the note: its lines, bullets and pictures in their places. */
+export function KeyFactsBlock({ fact, onOpen }: { fact: KeyFactItem; onOpen: () => void }) {
+  const picture = fact.content.length === 1 && fact.content[0].type === 'image'
+  return (
+    <button type="button" className={picture ? 'kf-fact is-picture' : 'kf-fact'} title="Show in the note" onClick={onOpen}>
+      <Nodes nodes={fact.content} />
+    </button>
+  )
+}
+
+function Nodes({ nodes }: { nodes: JSONContent[] }) {
+  return (
+    <>
+      {nodes.map((node, i) => (
+        <Node key={i} node={node} />
+      ))}
+    </>
+  )
+}
+
+function Node({ node }: { node: JSONContent }) {
+  const kids = node.content ? <Nodes nodes={node.content} /> : null
+  switch (node.type) {
+    case 'text': {
+      let out: ReactNode = node.text
+      for (const mark of node.marks ?? []) {
+        const Tag = TAGS[mark.type] as 'strong' | undefined
+        if (Tag) out = <Tag>{out}</Tag>
+      }
+      return <>{out}</>
+    }
+    case 'hardBreak':
+      return <br />
+    case 'mathInline':
+    case 'mathBlock':
+      return <>{String(node.attrs?.tex ?? '')}</>
+    case 'image': {
+      const src = String(node.attrs?.src ?? '')
+      return src.startsWith(ASSET_PREFIX) ? (
+        <span className="kf-missing">Picture still on its way to this device</span>
+      ) : (
+        <img src={src} alt="" loading="lazy" />
+      )
+    }
+    case 'heading':
+      return <div className="kf-h">{kids}</div>
+    case 'bulletList':
+      return <ul>{kids}</ul>
+    case 'orderedList':
+      return <ol start={typeof node.attrs?.start === 'number' ? node.attrs.start : undefined}>{kids}</ol>
+    case 'taskList':
+      return <ul className="kf-tasks">{kids}</ul>
+    case 'taskItem':
+      return (
+        <li className={node.attrs?.checked ? 'kf-task is-done' : 'kf-task'}>
+          <span className="kf-box" aria-hidden="true">
+            {node.attrs?.checked ? '\u2713' : ''}
+          </span>
+          <div className="kf-task-body">{kids}</div>
+        </li>
+      )
+    case 'listItem':
+      return <li>{kids}</li>
+    case 'codeBlock':
+      return <pre>{kids}</pre>
+    default:
+      // Paragraphs, quotes and anything else: a block with its content.
+      return <div>{kids}</div>
   }
-  return <>{out}</>
 }

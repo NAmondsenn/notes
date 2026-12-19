@@ -4,7 +4,7 @@ import { Node as PMNode } from '@tiptap/pm/model'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { afterEach, describe, expect, test } from 'vitest'
 import { extensions } from './extensions'
-import { keyFactText, readKeyFacts } from './keyFacts'
+import { keyFactText, readKeyFacts, selectKeyFact } from './keyFacts'
 
 let editor: Editor | null = null
 afterEach(() => {
@@ -51,10 +51,15 @@ describe('key facts', () => {
     ed.commands.toggleKeyFact()
     const facts = readKeyFacts(ed.state.doc)
     expect(facts.map(keyFactText)).toEqual(['An ALU adds.', 'holds'])
-    expect(facts[0].kind === 'text' && facts[0].runs.map((r) => [r.text, r.marks])).toEqual([
-      ['An ', []],
-      ['ALU', ['bold']],
-      [' adds.', []],
+    expect(facts[0].content).toEqual([
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'An ' },
+          { type: 'text', text: 'ALU', marks: [{ type: 'bold' }] },
+          { type: 'text', text: ' adds.' },
+        ],
+      },
     ])
   })
 
@@ -90,7 +95,9 @@ describe('key facts', () => {
     })
     ed.view.dispatch(ed.state.tr.setSelection(NodeSelection.create(ed.state.doc, pos)))
     ed.commands.toggleKeyFact()
-    expect(readKeyFacts(ed.state.doc)).toEqual([{ kind: 'image', pos, src: SRC, heading: null }])
+    expect(readKeyFacts(ed.state.doc)).toEqual([
+      { from: pos, to: pos + 1, heading: null, content: [{ type: 'image', attrs: { src: SRC } }] },
+    ])
     expect(ed.getHTML()).toContain('data-key-fact')
     ed.view.dispatch(ed.state.tr.setSelection(NodeSelection.create(ed.state.doc, pos)))
     ed.commands.toggleKeyFact()
@@ -101,19 +108,121 @@ describe('key facts', () => {
     const ed = make(`<p>Diagram:</p><img src="${SRC}"><p>The stack grows down.</p>`)
     ed.commands.selectAll()
     ed.commands.toggleKeyFact()
-    expect(readKeyFacts(ed.state.doc).map((f) => f.kind)).toEqual(['text', 'image', 'text'])
+    const facts = readKeyFacts(ed.state.doc)
+    expect(facts).toHaveLength(1)
+    expect(facts[0].content.map((n) => n.type)).toEqual(['paragraph', 'image', 'paragraph'])
   })
 
   test('each fact knows the heading it is under, and survives being saved and read back', () => {
     const ed = make('<h2>Paging</h2><p>A <span data-key-fact="">page table</span> maps pages.</p>')
     const json = ed.getJSON()
     const back = PMNode.fromJSON(getSchema(extensions), json)
-    expect(readKeyFacts(back)).toMatchObject([{ kind: 'text', heading: 'Paging' }])
+    expect(readKeyFacts(back)).toMatchObject([{ heading: 'Paging' }])
     expect(readKeyFacts(back).map(keyFactText)).toEqual(['page table'])
   })
 
   test('a fact of only spaces is left out', () => {
     const ed = make('<p>a<span data-key-fact="">   </span>b</p>')
     expect(readKeyFacts(ed.state.doc)).toEqual([])
+  })
+
+  test('a selection across a sentence and its bullets is one fact that keeps the list', () => {
+    const ed = make(
+      '<p>The efficiency of an algorithm is defined by:</p><ul><li><p>Time</p></li><li><p>Space</p></li></ul><p>Unmarked after.</p>',
+    )
+    ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(ed.state.doc, 1, ed.state.doc.content.size - 'Unmarked after.'.length - 2)))
+    ed.commands.toggleKeyFact()
+    const facts = readKeyFacts(ed.state.doc)
+    expect(facts).toHaveLength(1)
+    const [p, list] = facts[0].content
+    expect(p.type).toBe('paragraph')
+    expect(list.type).toBe('bulletList')
+    expect(list.content).toHaveLength(2)
+    expect(keyFactText(facts[0])).toBe('The efficiency of an algorithm is defined by: Time Space')
+  })
+
+  test('nested list depth is kept inside the parent item', () => {
+    const ed = make('<ul><li><p>Parent</p><ul><li><p>Child</p></li></ul></li></ul>')
+    ed.commands.selectAll()
+    ed.commands.toggleKeyFact()
+    const facts = readKeyFacts(ed.state.doc)
+    expect(facts).toHaveLength(1)
+    const outer = facts[0].content[0]
+    expect(outer.type).toBe('bulletList')
+    const item = outer.content![0]
+    expect(item.content!.map((n) => n.type)).toEqual(['paragraph', 'bulletList'])
+    expect(item.content![1].content![0].content![0].content![0].text).toBe('Child')
+  })
+
+  test('marked text, a marked picture and marked text in three blocks is one fact with the picture between', () => {
+    const ed = make(`<p>One</p><img src="${SRC}"><p>Three</p>`)
+    ed.commands.selectAll()
+    ed.commands.toggleKeyFact()
+    const facts = readKeyFacts(ed.state.doc)
+    expect(facts).toHaveLength(1)
+    expect(facts[0].content.map((n) => n.type)).toEqual(['paragraph', 'image', 'paragraph'])
+    expect(keyFactText(facts[0])).toBe('One Three')
+  })
+
+  test('an unmarked picture between two marked lines makes two facts', () => {
+    const ed = make(`<p>Top</p><img src="${SRC}"><p>Bottom</p>`)
+    select(ed, 'Top')
+    ed.commands.toggleKeyFact()
+    select(ed, 'Bottom')
+    ed.commands.toggleKeyFact()
+    expect(texts(ed)).toEqual(['Top', 'Bottom'])
+  })
+
+  test('two marked phrases in one sentence with unmarked words between are two facts', () => {
+    const ed = make('<p>Alpha beta gamma delta</p>')
+    select(ed, 'Alpha')
+    ed.commands.toggleKeyFact()
+    select(ed, 'delta')
+    ed.commands.toggleKeyFact()
+    expect(texts(ed)).toEqual(['Alpha', 'delta'])
+  })
+
+  test('empty paragraphs between marked lines do not split the fact or appear in it', () => {
+    const ed = make('<p>First</p><p></p><p></p><p>Second</p>')
+    ed.commands.selectAll()
+    ed.commands.toggleKeyFact()
+    const facts = readKeyFacts(ed.state.doc)
+    expect(facts).toHaveLength(1)
+    expect(facts[0].content.map((n) => n.type)).toEqual(['paragraph', 'paragraph'])
+  })
+
+  test('a table is a break', () => {
+    const ed = make('<p>Before</p><table><tr><td><p>Cell</p></td></tr></table><p>After</p>')
+    ed.commands.selectAll()
+    ed.commands.toggleKeyFact()
+    expect(texts(ed)).toEqual(['Before', 'Cell', 'After'])
+  })
+
+  test('keyFactText of a lone picture is Picture', () => {
+    const ed = make(`<img src="${SRC}">`)
+    ed.commands.selectAll()
+    ed.commands.toggleKeyFact()
+    expect(texts(ed)).toEqual(['Picture'])
+  })
+
+  test('selectKeyFact selects from to to, and a lone picture is a node selection', () => {
+    const ed = make(`<p>One</p><p>Two</p><p>Gap</p><img src="${SRC}">`)
+    select(ed, 'One')
+    ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(ed.state.doc, 1, 1 + 'One'.length + 2 + 'Two'.length)))
+    ed.commands.toggleKeyFact()
+    let pos = -1
+    ed.state.doc.descendants((node, p) => {
+      if (node.type.name === 'image') pos = p
+    })
+    ed.view.dispatch(ed.state.tr.setSelection(NodeSelection.create(ed.state.doc, pos)))
+    ed.commands.toggleKeyFact()
+    const facts = readKeyFacts(ed.state.doc)
+    expect(facts).toHaveLength(2)
+    selectKeyFact(ed, facts[0], false)
+    expect(ed.state.selection.from).toBe(facts[0].from)
+    expect(ed.state.selection.to).toBe(facts[0].to)
+    selectKeyFact(ed, facts[1], false)
+    expect(ed.state.selection).toBeInstanceOf(NodeSelection)
+    expect((ed.state.selection as NodeSelection).node.type.name).toBe('image')
   })
 })

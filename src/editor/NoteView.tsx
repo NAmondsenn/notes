@@ -745,8 +745,8 @@ function NoteEditor({
         if (!item) return
         selectKeyFact(editor, item, !narrow)
         const box =
-          item.kind === 'image'
-            ? (editor.view.nodeDOM(item.pos) as HTMLElement | null)?.getBoundingClientRect()
+          item.content[0]?.type === 'image'
+            ? (editor.view.nodeDOM(item.from) as HTMLElement | null)?.getBoundingClientRect()
             : editor.view.coordsAtPos(item.from)
         if (box) canvasEl.scrollTop += box.top - canvasEl.getBoundingClientRect().top - canvasEl.clientHeight / 3
       })

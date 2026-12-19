@@ -1,4 +1,4 @@
-import { Mark, mergeAttributes, type Editor } from '@tiptap/core'
+import { Mark, mergeAttributes, type Editor, type JSONContent } from '@tiptap/core'
 import type { Node as PMNode, MarkType } from '@tiptap/pm/model'
 import { NodeSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
 
@@ -14,14 +14,16 @@ declare module '@tiptap/core' {
 /** The marks a key fact keeps when it is shown on the Key facts page. */
 const SHOWN_MARKS = new Set(['bold', 'italic', 'underline', 'strike', 'code', 'subscript', 'superscript'])
 
-export interface KeyFactRun {
-  text: string
-  marks: string[]
+/**
+ * One key fact: everything marked together, kept as ProseMirror JSON so the Key facts page can
+ * show it the way it looks in the note. `from` and `to` span it in the note.
+ */
+export interface KeyFactItem {
+  from: number
+  to: number
+  heading: string | null
+  content: JSONContent[]
 }
-
-export type KeyFactItem =
-  | { kind: 'text'; from: number; to: number; runs: KeyFactRun[]; heading: string | null }
-  | { kind: 'image'; pos: number; src: string; heading: string | null }
 
 /**
  * Key terms and facts picked out for revision. Text carries this mark; a picture has the
@@ -132,57 +134,163 @@ function markRange(doc: PMNode, pos: number, type: MarkType): { from: number; to
   return found
 }
 
+const isKeyFact = (marks: readonly { type: { name: string } }[]) => marks.some((m) => m.type.name === 'keyFact')
+
+/** Table parts: a table never joins a fact, and what is marked inside is shown without the grid. */
+const TABLE_PARTS = new Set(['table', 'tableRow', 'tableCell', 'tableHeader'])
+
 /**
- * Every key fact in a note, in order. Runs of marked text next to each other are one fact,
- * and a fact never runs from one paragraph into the next. Each notes the heading it is under.
+ * Every key fact in a note, in order. A fact is a stretch of marked text and pictures: it runs on
+ * across paragraphs, bullets, headings, empty lines, line breaks and spaces, and ends at unmarked
+ * words, an unmarked picture or a table. Each notes the heading it is under.
  */
 export function readKeyFacts(doc: PMNode): KeyFactItem[] {
   const items: KeyFactItem[] = []
   let heading: string | null = null
-  doc.descendants((node, pos) => {
+  let current: { from: number; to: number; heading: string | null } | null = null
+  const close = () => {
+    if (!current) return
+    const item = makeItem(doc, current)
+    if (item) items.push(item)
+    current = null
+  }
+  const extend = (from: number, to: number) => {
+    if (!current) current = { from, to, heading }
+    else current.to = to
+  }
+  const walk = (node: PMNode, pos: number) => {
     if (node.type.name === 'image') {
-      if (node.attrs.keyFact && node.attrs.src) items.push({ kind: 'image', pos, src: node.attrs.src as string, heading })
-      return false
+      if (node.attrs.keyFact && node.attrs.src) extend(pos, pos + node.nodeSize)
+      else close()
+      return
     }
-    if (!node.isTextblock) return true
-    if (node.type.name === 'heading') heading = node.textContent.trim() || heading
-    let current: Extract<KeyFactItem, { kind: 'text' }> | null = null
-    node.forEach((child, offset) => {
-      const at = pos + 1 + offset
-      if (!child.marks.some((m) => m.type.name === 'keyFact')) {
-        current = null
-        return
-      }
-      if (!current) {
-        current = { kind: 'text', from: at, to: at, runs: [], heading }
-        items.push(current)
-      }
-      current.to = at + child.nodeSize
-      const text = child.isText
-        ? (child.text ?? '')
-        : child.type.name === 'hardBreak'
-          ? '\n'
-          : typeof child.attrs.tex === 'string'
-            ? child.attrs.tex
-            : ''
-      current.runs.push({ text, marks: child.marks.map((m) => m.type.name).filter((name) => SHOWN_MARKS.has(name)) })
-    })
-    return false
-  })
+    if (node.isTextblock) {
+      node.forEach((child, offset) => {
+        const at = pos + 1 + offset
+        const marked = isKeyFact(child.marks)
+        if (child.isText) {
+          if (marked) extend(at, at + child.nodeSize)
+          else if (/\S/.test(child.text ?? '')) close()
+        } else if (child.type.name === 'hardBreak') {
+          if (marked) extend(at, at + child.nodeSize)
+        } else if (marked) extend(at, at + child.nodeSize)
+        else close()
+      })
+      // Read after the line, so a marked heading is a fact under the heading before it.
+      if (node.type.name === 'heading') heading = node.textContent.trim() || heading
+      return
+    }
+    if (node.isLeaf) {
+      // A picture-like block with content (a typeset formula) that is not marked ends the fact.
+      if (node.type.name !== 'horizontalRule') close()
+      return
+    }
+    const table = TABLE_PARTS.has(node.type.name)
+    if (table) close()
+    node.forEach((child, offset) => walk(child, pos + (node === doc ? 0 : 1) + offset))
+    if (table) close()
+  }
+  walk(doc, 0)
+  close()
+  return items
+}
+
+function makeItem(doc: PMNode, span: { from: number; to: number; heading: string | null }): KeyFactItem | null {
+  const content = (doc.slice(span.from, span.to, true).content.toJSON() as JSONContent[] | null) ?? []
+  const cleaned = clean(content)
   // A fact of nothing but spaces is a slip, not a fact.
-  return items.filter((item) => item.kind === 'image' || item.runs.some((r) => r.text.trim()))
+  if (!cleaned.length) return null
+  return { from: span.from, to: span.to, heading: span.heading, content: cleaned }
+}
+
+/** What the page keeps of a fact: no stray spaces or empty lines, only the marks it can show, pictures by address. */
+function clean(nodes: JSONContent[]): JSONContent[] {
+  const out: JSONContent[] = []
+  for (const node of nodes) {
+    if (TABLE_PARTS.has(node.type ?? '')) {
+      out.push(...clean(node.content ?? []))
+    } else if (node.type === 'image') {
+      const src = node.attrs?.src
+      if (typeof src === 'string' && src) out.push({ type: 'image', attrs: { src } })
+    } else if (node.type === 'text') {
+      out.push(cleanText(node))
+    } else if (node.type === 'hardBreak') {
+      out.push({ type: 'hardBreak' })
+    } else if (node.type === 'mathInline') {
+      out.push({ type: 'mathInline', attrs: { tex: String(node.attrs?.tex ?? '') } })
+    } else if (node.type === 'mathBlock') {
+      out.push({ type: 'mathBlock', attrs: { tex: String(node.attrs?.tex ?? '') } })
+    } else {
+      const textblock = TEXTBLOCKS.has(node.type ?? '')
+      const inner = clean(textblock ? trimEdges(node.content ?? []) : (node.content ?? []))
+      if (!inner.length || (textblock && !hasContent(inner))) continue
+      out.push({ type: node.type, ...keptAttrs(node), content: inner })
+    }
+  }
+  return out
+}
+
+function cleanText(node: JSONContent): JSONContent {
+  const marks = (node.marks ?? []).filter((m) => SHOWN_MARKS.has(m.type)).map((m) => ({ type: m.type }))
+  return marks.length ? { type: 'text', text: node.text ?? '', marks } : { type: 'text', text: node.text ?? '' }
+}
+
+const TEXTBLOCKS = new Set(['paragraph', 'heading', 'codeBlock'])
+
+/** Unmarked spaces at the ends of a line go; marked ones, and spaces between words, stay. */
+function trimEdges(nodes: JSONContent[]): JSONContent[] {
+  const blank = (n: JSONContent) => n.type === 'text' && !isKeyFact((n.marks ?? []).map((m) => ({ type: { name: m.type } }))) && !/\S/.test(n.text ?? '')
+  let start = 0
+  let end = nodes.length
+  while (start < end && blank(nodes[start])) start++
+  while (end > start && blank(nodes[end - 1])) end--
+  return nodes.slice(start, end)
+}
+
+function hasContent(nodes: JSONContent[]): boolean {
+  return nodes.some((n) => (n.type === 'text' ? /\S/.test(n.text ?? '') : n.type !== 'hardBreak'))
+}
+
+function keptAttrs(node: JSONContent): { attrs?: Record<string, unknown> } {
+  const a = node.attrs ?? {}
+  const kept: Record<string, unknown> = {}
+  if (node.type === 'heading' && a.level != null) kept.level = a.level
+  if (node.type === 'orderedList' && a.start != null && a.start !== 1) kept.start = a.start
+  if (node.type === 'taskItem') kept.checked = !!a.checked
+  return Object.keys(kept).length ? { attrs: kept } : {}
+}
+
+/** The plain text of a piece of a fact. */
+function plain(nodes: JSONContent[]): string {
+  const inline = (n: JSONContent) => n.type === 'text' || n.type === 'hardBreak' || n.type === 'mathInline'
+  return nodes
+    .map((n) =>
+      n.type === 'text'
+        ? (n.text ?? '')
+        : n.type === 'hardBreak'
+          ? ' '
+          : n.type === 'mathInline' || n.type === 'mathBlock'
+            ? String(n.attrs?.tex ?? '')
+            : plain(n.content ?? []),
+    )
+    .join(nodes.every(inline) ? '' : ' ')
+}
+
+function hasImage(nodes: JSONContent[]): boolean {
+  return nodes.some((n) => n.type === 'image' || hasImage(n.content ?? []))
 }
 
 /** The fact as plain text, for a tooltip or a label. */
 export function keyFactText(item: KeyFactItem): string {
-  return item.kind === 'image' ? 'Picture' : item.runs.map((r) => r.text).join('').replace(/\s+/g, ' ').trim()
+  const text = plain(item.content).replace(/\s+/g, ' ').trim()
+  return text || (hasImage(item.content) ? 'Picture' : '')
 }
 
-/** Selects a key fact in the note: its text, or its picture. */
+/** Selects a key fact in the note: its text and pictures, or just its picture. */
 export function selectKeyFact(editor: Editor, item: KeyFactItem, focus: boolean) {
   const chain = editor.chain()
   if (focus) chain.focus(undefined, { scrollIntoView: false })
-  if (item.kind === 'image') chain.setNodeSelection(item.pos)
+  if (item.content.length === 1 && item.content[0].type === 'image') chain.setNodeSelection(item.from)
   else chain.setTextSelection({ from: item.from, to: item.to })
   chain.run()
 }
