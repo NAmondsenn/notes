@@ -1,5 +1,6 @@
 import { Extension, type Editor } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
+import { joinTextblockBackward } from '@tiptap/pm/commands'
 import { NodeSelection, TextSelection, type SelectionRange } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { Placeholder } from '@tiptap/extensions'
@@ -182,6 +183,81 @@ const NoteHighlight = Highlight.extend({
   },
 })
 
+/** The three kinds of list, by node name: the toolbar button's name, its item, and its toggle. */
+const LISTS = {
+  bulletList: { item: 'listItem', toggle: 'toggleBulletList' },
+  orderedList: { item: 'listItem', toggle: 'toggleOrderedList' },
+  taskList: { item: 'taskItem', toggle: 'toggleTaskList' },
+} as const
+type ListName = keyof typeof LISTS
+
+declare module '@tiptap/core' {
+  interface Commands<ReturnType> {
+    listLeave: {
+      /** The list button: a plain line under a bullet gets its own bullet; anywhere else the ordinary toggle. */
+      toggleListKeepingLine: (list: ListName) => ReturnType
+    }
+  }
+}
+
+/**
+ * Leaving a list, as in Google Docs: Backspace at the start of a line after a list joins it onto the last bullet
+ * (or removes it when empty) rather than pulling it in as a new bullet, and a list button on a plain line under a
+ * bullet gives that line its own bullet rather than lifting the whole item.
+ */
+const ListLeave = Extension.create({
+  name: 'listLeave',
+  priority: 150,
+
+  addCommands() {
+    return {
+      toggleListKeepingLine:
+        (list) =>
+        ({ state, tr, dispatch, commands }) => {
+          const { $from, $to } = state.selection
+          const { item, toggle } = LISTS[list]
+          // The line must sit directly in a list item of this list, below the item's first line.
+          const d = $from.depth - 1
+          const inOne = $from.sameParent($to) && $from.parent.isTextblock
+          if (inOne && d > 0 && $from.node(d).type.name === item && $from.node(d - 1).type.name === list && $from.index(d) > 0) {
+            if (dispatch) {
+              const itemNode = $from.node(d)
+              const attrs = item === 'taskItem' ? { ...itemNode.attrs, checked: false } : itemNode.attrs
+              tr.split($from.before($from.depth), 1, [{ type: itemNode.type, attrs }])
+              dispatch(tr.scrollIntoView())
+            }
+            return true
+          }
+          return commands[toggle]()
+        },
+    }
+  },
+
+  addKeyboardShortcuts() {
+    const press = (list: ListName) => () => this.editor.commands.toggleListKeepingLine(list)
+    return {
+      'Mod-Shift-8': press('bulletList'),
+      'Mod-Shift-7': press('orderedList'),
+      'Mod-Shift-9': press('taskList'),
+      Backspace: () => {
+        const { state, view } = this.editor
+        const { selection, doc } = state
+        const { $from } = selection
+        // A top-level line, with a list straight above it.
+        if (!selection.empty || $from.depth !== 1 || $from.parentOffset !== 0) return false
+        if (!['paragraph', 'heading'].includes($from.parent.type.name)) return false
+        const index = $from.index(0)
+        if (index === 0 || !(doc.child(index - 1).type.name in LISTS)) return false
+        if ($from.parent.content.size > 0) return joinTextblockBackward(state, view.dispatch)
+        const tr = state.tr.delete($from.before(), $from.after())
+        tr.setSelection(TextSelection.near(tr.doc.resolve($from.before() - 1), -1))
+        view.dispatch(tr.scrollIntoView())
+        return true
+      },
+    }
+  },
+})
+
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform)
 
 /** Shortcuts beyond the editor's own: text size, clearing formatting, and Ctrl as well as ⌘ on a Mac. */
@@ -257,6 +333,7 @@ export const extensions = [
   Subscript,
   Superscript,
   TabKey,
+  ListLeave,
   Shortcuts,
   Find,
   MathInline,

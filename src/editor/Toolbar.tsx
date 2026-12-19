@@ -646,21 +646,21 @@ export function Toolbar({ editor, onInsertImage, onInsertPdf, onDraw, titleAlign
         <Tool
           label={`Bulleted list (${SHIFT}${MOD}8)`}
           active={editor.isActive('bulletList')}
-          onClick={() => editor.chain().focus().toggleBulletList().run()}
+          onClick={() => editor.chain().focus().toggleListKeepingLine('bulletList').run()}
         >
           <List size={ICON} />
         </Tool>
         <Tool
           label={`Numbered list (${SHIFT}${MOD}7)`}
           active={editor.isActive('orderedList')}
-          onClick={() => editor.chain().focus().toggleOrderedList().run()}
+          onClick={() => editor.chain().focus().toggleListKeepingLine('orderedList').run()}
         >
           <ListOrdered size={ICON} />
         </Tool>
         <Tool
           label={`Checklist (${SHIFT}${MOD}9)`}
           active={editor.isActive('taskList')}
-          onClick={() => editor.chain().focus().toggleTaskList().run()}
+          onClick={() => editor.chain().focus().toggleListKeepingLine('taskList').run()}
         >
           <ListTodo size={ICON} />
         </Tool>

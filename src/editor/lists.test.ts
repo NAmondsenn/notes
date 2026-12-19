@@ -1,0 +1,147 @@
+// @vitest-environment jsdom
+import { Editor } from '@tiptap/core'
+import { TextSelection } from '@tiptap/pm/state'
+import { afterEach, describe, expect, test } from 'vitest'
+import { extensions } from './extensions'
+
+let editor: Editor | null = null
+afterEach(() => {
+  editor?.destroy()
+  editor = null
+})
+
+function make(content: string): Editor {
+  editor = new Editor({ extensions, content })
+  return editor
+}
+
+/** Puts the caret `offset` characters into the first text that contains `text` (at its start by default). */
+function caret(ed: Editor, text: string, offset = 0) {
+  let at = -1
+  ed.state.doc.descendants((node, pos) => {
+    if (at < 0 && node.isText && node.text!.includes(text)) at = pos + node.text!.indexOf(text) + offset
+  })
+  if (at < 0) throw new Error(`no "${text}"`)
+  ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(ed.state.doc, at)))
+}
+
+/** Caret in the empty paragraph at the given top-level index. */
+function caretInEmpty(ed: Editor, index: number) {
+  let pos = 0
+  for (let i = 0; i < index; i++) pos += ed.state.doc.child(i).nodeSize
+  ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(ed.state.doc, pos + 1)))
+}
+
+/** Presses Backspace through the editor's own key handling. */
+function backspace(ed: Editor) {
+  const event = new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })
+  let handled = false
+  ed.view.someProp('handleKeyDown', (f) => {
+    handled = f(ed.view, event) || handled
+    return handled
+  })
+  return handled
+}
+
+/** Where the caret is: the text before and after it in its line. */
+function around(ed: Editor) {
+  const { $from } = ed.state.selection
+  return [$from.parent.textContent.slice(0, $from.parentOffset), $from.parent.textContent.slice($from.parentOffset)]
+}
+
+const LIST = '<ul><li><p>one</p></li><li><p>two</p></li></ul>'
+
+describe('Backspace after a list', () => {
+  test('at the start of text joins it onto the last bullet', () => {
+    const ed = make(`${LIST}<p>plain</p>`)
+    caret(ed, 'plain')
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe('<ul><li><p>one</p></li><li><p>twoplain</p></li></ul>')
+    expect(around(ed)).toEqual(['two', 'plain'])
+  })
+
+  test('on an empty line removes the line and lands at the end of the last bullet', () => {
+    const ed = make(`${LIST}<p></p><p>after</p>`)
+    caretInEmpty(ed, 1)
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe(`${LIST}<p>after</p>`)
+    expect(around(ed)).toEqual(['two', ''])
+  })
+
+  test('on an empty line after a nested list ends at the deepest last item', () => {
+    const ed = make('<ul><li><p>one</p><ul><li><p>sub</p></li></ul></li></ul><p></p>')
+    caretInEmpty(ed, 1)
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe('<ul><li><p>one</p><ul><li><p>sub</p></li></ul></li></ul>')
+    expect(around(ed)).toEqual(['sub', ''])
+  })
+
+  test('joins a heading onto the last bullet too, and works after a numbered list', () => {
+    const ed = make('<ol><li><p>one</p></li></ol><h2>Head</h2>')
+    caret(ed, 'Head')
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe('<ol><li><p>oneHead</p></li></ol>')
+  })
+
+  test('not after a list, the line joins the paragraph above as before', () => {
+    const ed = make('<p>above</p><p>plain</p>')
+    caret(ed, 'plain')
+    backspace(ed)
+    expect(ed.getHTML()).toBe('<p>aboveplain</p>')
+    expect(around(ed)).toEqual(['above', 'plain'])
+  })
+})
+
+describe('list buttons on a plain line under a bullet', () => {
+  test('the bullet button gives the line its own bullet', () => {
+    const ed = make('<ul><li><p>one</p><p>two</p></li></ul>')
+    caret(ed, 'two')
+    expect(ed.commands.toggleListKeepingLine('bulletList')).toBe(true)
+    expect(ed.getHTML()).toBe(LIST)
+    expect(around(ed)).toEqual(['', 'two'])
+  })
+
+  test('after a sub-bullet was backspaced into its parent, the parent keeps its bullet', () => {
+    const ed = make('<ul><li><p>one</p><ul><li><p>sub</p></li></ul></li></ul>')
+    caret(ed, 'sub')
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe('<ul><li><p>one</p><p>sub</p></li></ul>')
+    ed.commands.toggleListKeepingLine('bulletList')
+    expect(ed.getHTML()).toBe('<ul><li><p>one</p></li><li><p>sub</p></li></ul>')
+  })
+
+  test('paragraphs after the line go with the new bullet', () => {
+    const ed = make('<ul><li><p>one</p><p>two</p><p>three</p></li></ul>')
+    caret(ed, 'two')
+    ed.commands.toggleListKeepingLine('bulletList')
+    expect(ed.getHTML()).toBe('<ul><li><p>one</p></li><li><p>two</p><p>three</p></li></ul>')
+  })
+
+  test('on an ordinary bullet the button still removes just that bullet', () => {
+    const ed = make(LIST)
+    caret(ed, 'two')
+    ed.commands.toggleListKeepingLine('bulletList')
+    expect(ed.getHTML()).toBe('<ul><li><p>one</p></li></ul><p>two</p>')
+  })
+
+  test('on a plain paragraph the button still makes a bullet', () => {
+    const ed = make('<p>plain</p>')
+    caret(ed, 'plain')
+    ed.commands.toggleListKeepingLine('bulletList')
+    expect(ed.getHTML()).toBe('<ul><li><p>plain</p></li></ul>')
+  })
+
+  test('the numbered button inside a bullet item keeps today\'s toggle', () => {
+    const ed = make('<ul><li><p>one</p><p>two</p></li></ul>')
+    caret(ed, 'two')
+    ed.commands.toggleListKeepingLine('orderedList')
+    expect(ed.getHTML()).toBe('<ol><li><p>one</p><p>two</p></li></ol>')
+  })
+
+  test('the checklist button on a plain line under a checklist item gives it its own item', () => {
+    const ed = make('<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><div><p>one</p><p>two</p></div></li></ul>')
+    caret(ed, 'two')
+    ed.commands.toggleListKeepingLine('taskList')
+    expect(ed.getHTML()).toContain('<p>one</p></div></li><li data-checked="false" data-type="taskItem"><label>')
+  })
+})
