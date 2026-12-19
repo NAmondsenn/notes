@@ -1,10 +1,7 @@
-import { useEffect, useState } from 'react'
 import { GraduationCap } from 'lucide-react'
 import type { Node as PMNode } from '@tiptap/pm/model'
-import { store } from '../lib/db'
 import { topFolderOf } from '../lib/folders'
 import type { Library } from '../lib/library'
-import { useSyncState } from '../lib/sync'
 import { isTemplatesFolder } from '../lib/templates'
 import { testMeHref, useTidal } from '../lib/tidal'
 import type { NoteMeta } from '../lib/types'
@@ -15,28 +12,15 @@ const LABEL = 'Test me on this'
 /**
  * Where "Test me on this" goes for this note (or one heading of it), or null when the buttons should not show: Tidal
  * gave no address for Blank or is not answering, the note is one Tidal is not given (in the Trash, in Templates, or in
- * a folder that has no subject), or the server does not have the note yet (a new note not yet written in, or not yet
- * synced). The last is asked of this device's database again after each sync.
+ * a folder that has no subject), or it is a new note not yet written in. Nothing this device keeps about syncing is
+ * asked: a note just written that has not reached the server yet gets Blank's own "not found" message instead.
  */
 export function useTestMe(note: NoteMeta, lib: Pick<Library, 'notebooks' | 'isDraft'>): ((heading?: string) => string) | null {
   const { data, reachable } = useTidal()
-  const sync = useSyncState()
   const subject = topFolderOf(lib.notebooks, note.notebookId)
-  const eligible =
+  const shown =
     testMeHref(data, reachable, note.id) !== null && note.trashedAt == null && !!subject && !isTemplatesFolder(subject) && !lib.isDraft(note.id)
-  const [onServer, setOnServer] = useState<{ id: string; yes: boolean } | null>(null)
-  useEffect(() => {
-    if (!eligible) return
-    let live = true
-    store
-      .onServer('note', note.id)
-      .then((yes) => live && setOnServer({ id: note.id, yes }))
-      .catch(() => {})
-    return () => {
-      live = false
-    }
-  }, [eligible, note.id, sync])
-  if (!eligible || onServer?.id !== note.id || !onServer.yes) return null
+  if (!shown) return null
   return (heading) => testMeHref(data, reachable, note.id, heading) ?? ''
 }
 

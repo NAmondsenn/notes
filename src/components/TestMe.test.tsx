@@ -10,9 +10,8 @@ import type { NoteMeta, Notebook } from '../lib/types'
 
 // What Tidal last said, as the page's shared copy holds it.
 const tidal = vi.hoisted(() => ({ data: null as TidalState | null, reachable: true }))
-// Which notes the server has (this device's record of what it accepted or sent), and the sync state the page sees.
-const device = vi.hoisted(() => ({ onServer: new Set<string>(), sync: 'synced', listeners: new Set<() => void>() }))
-vi.mock('../lib/db', () => ({ store: { onServer: async (_kind: string, id: string) => device.onServer.has(id) } }))
+// The sync state the page sees; the button never waits on it.
+const device = vi.hoisted(() => ({ sync: 'synced', listeners: new Set<() => void>() }))
 vi.mock('../lib/sync', async () => {
   const { useSyncExternalStore } = await import('react')
   return {
@@ -77,8 +76,6 @@ let host: HTMLElement
 beforeEach(() => {
   tidal.data = state()
   tidal.reachable = true
-  device.onServer = new Set(['note 1'])
-  device.sync = 'synced'
   drafts.clear()
   host = document.createElement('div')
   root = createRoot(host)
@@ -147,19 +144,7 @@ describe('Test me on this', () => {
   })
 })
 
-describe('notes the server does not have yet', () => {
-  test('a new note shows no button until a sync has taken it to the server', async () => {
-    device.onServer = new Set()
-    expect(await show(note())).toHaveLength(0)
-    // A sync runs and the server accepts the note.
-    device.sync = 'syncing'
-    await act(async () => device.listeners.forEach((fn) => fn()))
-    device.onServer.add('note 1')
-    device.sync = 'synced'
-    await act(async () => device.listeners.forEach((fn) => fn()))
-    expect([...host.querySelectorAll('a')]).toHaveLength(3)
-  })
-
+describe('new notes', () => {
   test('a draft (a new note not yet written in) shows no button', async () => {
     drafts.add('note 1')
     expect(await show(note())).toHaveLength(0)
