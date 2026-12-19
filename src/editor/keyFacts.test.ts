@@ -253,6 +253,23 @@ describe('key facts', () => {
     expect(warnings).toEqual([])
   })
 
+  test('a fact of only pictures shows every picture as selected', () => {
+    const ed = make(`<p>Before</p><img src="${SRC}"><img src="${SRC}"><p>After</p>`)
+    markImages(ed)
+    const { facts, warnings } = selectNth(ed, 0)
+    expect(facts).toHaveLength(1)
+    expect(facts[0].picture).toBe(false)
+    // The caret is not left in the text beside the pictures.
+    expect(ed.state.selection).toBeInstanceOf(NodeSelection)
+    expect(ed.state.selection.from).toBe(facts[0].from)
+    const picked = ed.view.dom.querySelectorAll('img.kf-picked')
+    expect(picked).toHaveLength(2)
+    expect(warnings).toEqual([])
+    // Moving on clears the look from both.
+    ed.commands.setTextSelection(1)
+    expect(ed.view.dom.querySelectorAll('img.kf-picked')).toHaveLength(0)
+  })
+
   test('a lone picture inside a quote is a node selection', () => {
     const ed = make(`<blockquote><p>Said</p><img src="${SRC}"></blockquote>`)
     markImages(ed)

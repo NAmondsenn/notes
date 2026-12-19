@@ -1,6 +1,7 @@
 import { Mark, mergeAttributes, type Editor, type JSONContent } from '@tiptap/core'
 import type { Node as PMNode, MarkType, ResolvedPos } from '@tiptap/pm/model'
-import { NodeSelection, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
+import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -76,7 +77,55 @@ export const KeyFact = Mark.create({
   addKeyboardShortcuts() {
     return { 'Mod-Shift-k': () => this.editor.commands.toggleKeyFact() }
   },
+
+  addProseMirrorPlugins() {
+    return [pickedPictures]
+  },
 })
+
+/**
+ * A fact made only of pictures can't be one selection (a node selection holds one picture), so
+ * the first is selected and every picture in the fact is drawn as selected until the next change.
+ */
+const picked = new PluginKey<DecorationSet>('keyFactPicked')
+const pickedPictures = new Plugin<DecorationSet>({
+  key: picked,
+  state: {
+    init: () => DecorationSet.empty,
+    apply(tr, set, _old, state) {
+      const range = tr.getMeta(picked) as { from: number; to: number } | undefined
+      if (range) {
+        const marks: Decoration[] = []
+        tr.doc.nodesBetween(range.from, range.to, (node, pos) => {
+          if (node.type.name === 'image') marks.push(Decoration.node(pos, pos + node.nodeSize, { class: 'kf-picked' }))
+        })
+        return DecorationSet.create(tr.doc, marks)
+      }
+      if (set === DecorationSet.empty) return set
+      // Its own class, as ProseMirror takes ProseMirror-selectednode off the picture it last selected.
+      // Kept while the first picture stays selected (focus and the like set the same selection again).
+      const sel = tr.selection
+      const same = !tr.docChanged && sel instanceof NodeSelection && sel.eq(state.selection)
+      return same ? set : DecorationSet.empty
+    },
+  },
+  props: {
+    decorations: (state) => picked.getState(state),
+  },
+})
+
+/** Where the first picture is in a stretch with no text in it, or -1 if it has text. */
+function picturesOnly(doc: PMNode, from: number, to: number): number {
+  let first = -1
+  let text = false
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (text) return false
+    if (node.isText && node.text?.trim()) text = true
+    else if (node.type.name === 'image' && first < 0) first = pos
+    return !text
+  })
+  return text ? -1 : first
+}
 
 function toggleKeyFact(state: EditorState, tr: Transaction, type: MarkType, apply: boolean): boolean {
   const { selection, doc } = state
@@ -372,7 +421,12 @@ export function selectKeyFact(editor: Editor, item: KeyFactItem, focus: boolean)
   const chain = editor.chain()
   if (focus) chain.focus(undefined, { scrollIntoView: false })
   if (item.picture) chain.setNodeSelection(item.from).run()
-  else {
+  else if (picturesOnly(editor.state.doc, item.from, item.to) >= 0) {
+    chain.run()
+    const { doc, tr } = editor.state
+    const first = picturesOnly(doc, item.from, item.to)
+    editor.view.dispatch(tr.setSelection(NodeSelection.create(doc, first)).setMeta(picked, { from: item.from, to: item.to }))
+  } else {
     chain.run()
     const { doc, tr } = editor.state
     // Ends beside a picture or between blocks are moved to the nearest text.
