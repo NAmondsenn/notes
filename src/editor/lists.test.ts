@@ -140,11 +140,9 @@ describe('list buttons on a plain line under a bullet', () => {
     expect(around(ed)).toEqual(['', 'two'])
   })
 
-  test('after a sub-bullet was backspaced into its parent, the parent keeps its bullet', () => {
-    const ed = make('<ul><li><p>one</p><ul><li><p>sub</p></li></ul></li></ul>')
+  test('a line already tucked under a bullet (from older notes) gets its own bullet, and the parent keeps its bullet', () => {
+    const ed = make('<ul><li><p>one</p><p>sub</p></li></ul>')
     caret(ed, 'sub')
-    expect(backspace(ed)).toBe(true)
-    expect(ed.getHTML()).toBe('<ul><li><p>one</p><p>sub</p></li></ul>')
     ed.commands.toggleListKeepingLine('bulletList')
     expect(ed.getHTML()).toBe('<ul><li><p>one</p></li><li><p>sub</p></li></ul>')
   })
@@ -286,3 +284,56 @@ describe('Backspace after typing a heading rule under a list', () => {
   })
 })
 
+
+describe('Backspace at the start of a bullet', () => {
+  test('on an empty last bullet it takes the bullet off, and Enter then makes no new bullet', () => {
+    const ed = make('<ul><li><p>one</p></li><li><p>two</p></li><li><p></p></li></ul><p>below</p>')
+    let at = -1
+    ed.state.doc.descendants((node, pos) => {
+      if (at < 0 && node.type.name === 'paragraph' && node.content.size === 0) at = pos + 1
+    })
+    ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(ed.state.doc, at)))
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe('<ul><li><p>one</p></li><li><p>two</p></li></ul><p></p><p>below</p>')
+  })
+
+  test('on a bullet in the middle it becomes a plain line between two lists', () => {
+    const ed = make('<ul><li><p>one</p></li><li><p>two</p></li><li><p>three</p></li></ul>')
+    caret(ed, 'two')
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe('<ul><li><p>one</p></li></ul><p>two</p><ul><li><p>three</p></li></ul>')
+  })
+
+  test('a second Backspace joins the line onto the bullet above', () => {
+    const ed = make('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+    caret(ed, 'two')
+    backspace(ed)
+    backspace(ed)
+    expect(ed.getHTML()).toBe('<ul><li><p>onetwo</p></li></ul>')
+  })
+
+  test('on a sub-bullet it moves out one level', () => {
+    const ed = make('<ul><li><p>top</p><ul><li><p>sub</p></li></ul></li></ul>')
+    caret(ed, 'sub')
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe('<ul><li><p>top</p></li><li><p>sub</p></li></ul>')
+  })
+
+  test('on a numbered item and a checklist item too', () => {
+    const ed = make('<ol><li><p>a</p></li><li><p>b</p></li></ol>')
+    caret(ed, 'b')
+    backspace(ed)
+    expect(ed.getHTML()).toBe('<ol><li><p>a</p></li></ol><p>b</p>')
+    const ed2 = make('<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p>x</p></li><li data-type="taskItem" data-checked="false"><p>y</p></li></ul>')
+    caret(ed2, 'y')
+    backspace(ed2)
+    expect(ed2.getHTML()).toContain('<p>y</p>')
+    expect(ed2.state.doc.lastChild!.type.name).toBe('paragraph')
+  })
+
+  test('in the middle of a bullet\'s text Backspace still deletes a character', () => {
+    const ed = make('<ul><li><p>one</p></li></ul>')
+    caret(ed, 'one', 2)
+    expect(backspace(ed)).toBe(false)
+  })
+})

@@ -203,7 +203,7 @@ declare module '@tiptap/core' {
 }
 
 /**
- * Leaving a list, as in Google Docs: Backspace at the start of a line after a list joins it onto the last bullet
+ * Leaving a list, as in Google Docs: Backspace at the start of a bullet takes the bullet off; at the start of a line after a list it joins the line onto the last bullet
  * (or removes it when empty) rather than pulling it in as a new bullet, and a list button on a plain line under a
  * bullet gives that line its own bullet rather than lifting the whole item.
  */
@@ -262,6 +262,13 @@ const ListLeave = Extension.create({
         const { state, view } = this.editor
         const { selection, doc } = state
         const { $from } = selection
+        // At the very start of a bullet's (or numbered or checklist item's) first line: the bullet comes off, as in
+        // Google Docs. A sub-bullet moves out one level. Before, the line slipped into the item above and looked plain,
+        // but Enter there made a new bullet.
+        if (selection.empty && $from.parentOffset === 0 && $from.depth >= 2 && $from.index($from.depth - 1) === 0) {
+          const item = $from.node($from.depth - 1).type.name
+          if (item === 'listItem' || item === 'taskItem') return this.editor.commands.liftListItem(item)
+        }
         // A top-level line, with a list straight above it.
         if (!selection.empty || $from.depth !== 1 || $from.parentOffset !== 0) return false
         if (!['paragraph', 'heading'].includes($from.parent.type.name)) return false
