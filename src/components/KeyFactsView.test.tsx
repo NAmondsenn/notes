@@ -24,6 +24,7 @@ const show = (fact: KeyFactItem, onOpen = () => {}) => act(() => root.render(cre
 const text = (t: string) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] })
 
 const fact: KeyFactItem = {
+  picture: false,
   from: 1,
   to: 20,
   heading: null,
@@ -54,7 +55,7 @@ describe('KeyFactsBlock', () => {
   })
 
   test('a picture that has not arrived says so', () => {
-    show({ ...fact, content: [{ type: 'image', attrs: { src: 'asset:abc' } }] })
+    show({ ...fact, picture: true, content: [{ type: 'image', attrs: { src: 'asset:abc' } }] })
     expect(host.querySelector('img')).toBeNull()
     expect(host.textContent).toContain('Picture still on its way to this device')
   })

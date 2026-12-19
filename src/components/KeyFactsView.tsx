@@ -8,7 +8,7 @@ import { folderPath, subtreeIds } from '../lib/folders'
 import type { Library } from '../lib/library'
 import type { NoteMeta, Notebook } from '../lib/types'
 import { extensions } from '../editor/extensions'
-import { readKeyFacts, type KeyFactItem } from '../editor/keyFacts'
+import { isLonePicture, readKeyFacts, type KeyFactItem } from '../editor/keyFacts'
 import { DemoTopButton } from './DemoSignIn'
 
 let schema: Schema | null = null
@@ -172,7 +172,7 @@ const TAGS: Record<string, string> = {
 
 /** One fact, shown the way it looks in the note: its lines, bullets and pictures in their places. */
 export function KeyFactsBlock({ fact, onOpen }: { fact: KeyFactItem; onOpen: () => void }) {
-  const picture = fact.content.length === 1 && fact.content[0].type === 'image'
+  const picture = isLonePicture(fact)
   return (
     <button type="button" className={picture ? 'kf-fact is-picture' : 'kf-fact'} title="Show in the note" onClick={onOpen}>
       <Nodes nodes={fact.content} />

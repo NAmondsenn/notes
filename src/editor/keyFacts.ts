@@ -1,6 +1,6 @@
 import { Mark, mergeAttributes, type Editor, type JSONContent } from '@tiptap/core'
 import type { Node as PMNode, MarkType } from '@tiptap/pm/model'
-import { NodeSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -22,7 +22,14 @@ export interface KeyFactItem {
   from: number
   to: number
   heading: string | null
+  /** The fact is one picture and nothing else, wherever it sits (under a bullet, in a quote). */
+  picture: boolean
   content: JSONContent[]
+}
+
+/** Whether a fact is just one picture, so it is selected as a picture rather than as text. */
+export function isLonePicture(item: KeyFactItem): boolean {
+  return item.picture
 }
 
 /**
@@ -170,7 +177,8 @@ export function readKeyFacts(doc: PMNode): KeyFactItem[] {
         const marked = isKeyFact(child.marks)
         if (child.isText) {
           if (marked) extend(at, at + child.nodeSize)
-          else if (/\S/.test(child.text ?? '')) close()
+          // Inline code cannot carry the mark, so it joins a fact rather than ending it.
+          else if (/\S/.test(child.text ?? '') && !child.marks.some((m) => m.type.name === 'code')) close()
         } else if (child.type.name === 'hardBreak') {
           if (marked) extend(at, at + child.nodeSize)
         } else if (marked) extend(at, at + child.nodeSize)
@@ -200,7 +208,9 @@ function makeItem(doc: PMNode, span: { from: number; to: number; heading: string
   const cleaned = clean(content)
   // A fact of nothing but spaces is a slip, not a fact.
   if (!cleaned.length) return null
-  return { from: span.from, to: span.to, heading: span.heading, content: cleaned }
+  const first = doc.nodeAt(span.from)
+  const picture = first?.type.name === 'image' && span.to === span.from + first.nodeSize
+  return { from: span.from, to: span.to, heading: span.heading, picture, content: cleaned }
 }
 
 /** What the page keeps of a fact: no stray spaces or empty lines, only the marks it can show, pictures by address. */
@@ -290,7 +300,11 @@ export function keyFactText(item: KeyFactItem): string {
 export function selectKeyFact(editor: Editor, item: KeyFactItem, focus: boolean) {
   const chain = editor.chain()
   if (focus) chain.focus(undefined, { scrollIntoView: false })
-  if (item.content.length === 1 && item.content[0].type === 'image') chain.setNodeSelection(item.from)
-  else chain.setTextSelection({ from: item.from, to: item.to })
-  chain.run()
+  if (isLonePicture(item)) chain.setNodeSelection(item.from).run()
+  else {
+    chain.run()
+    const { doc, tr } = editor.state
+    // Ends beside a picture or between blocks are moved to the nearest text.
+    editor.view.dispatch(tr.setSelection(TextSelection.between(doc.resolve(item.from), doc.resolve(item.to))))
+  }
 }

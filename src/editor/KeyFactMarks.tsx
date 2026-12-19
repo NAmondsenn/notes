@@ -143,8 +143,7 @@ export function KeyFactMarks({
 /** The fact's first line on screen: its picture, or the start of its text. */
 function boxOf(editor: Editor, item: KeyFactItem): { top: number; bottom: number } | null {
   try {
-    const first = item.content[0]
-    if (first?.type === 'image') {
+    if (editor.state.doc.nodeAt(item.from)?.type.name === 'image') {
       const dom = editor.view.nodeDOM(item.from)
       return dom instanceof HTMLElement ? dom.getBoundingClientRect() : null
     }
