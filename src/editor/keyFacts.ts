@@ -2,6 +2,7 @@ import { Mark, mergeAttributes, type Editor, type JSONContent } from '@tiptap/co
 import type { Node as PMNode, MarkType, ResolvedPos } from '@tiptap/pm/model'
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import type { Overlay } from '../ink/model'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -44,6 +45,18 @@ export interface KeyFactItem {
   /** The fact is one picture and nothing else, wherever it sits (under a bullet, in a quote): it is selected as a picture. */
   picture: boolean
   content: JSONContent[]
+  /** Set when free pictures or handwriting sit beside the fact's blocks in the note (see FactPage). */
+  page?: FactPage
+}
+
+/**
+ * A fact with free pictures or pen strokes beside it is shown laid out like the note, so they can
+ * be put back where they were: its blocks as the note has them (no list unwrapped, every space and
+ * empty line kept, font sizes and block ids kept), and the items anchored to blocks wholly inside it.
+ */
+export interface FactPage {
+  content: JSONContent[]
+  items: Overlay[]
 }
 
 /**
@@ -245,11 +258,12 @@ const TABLE_PARTS = new Set(['table', 'tableRow', 'tableCell', 'tableHeader'])
  */
 export function readKeyFacts(doc: PMNode): KeyFactItem[] {
   const items: KeyFactItem[] = []
+  const overlay = freeItems(doc)
   let heading: string | null = null
   let current: { from: number; to: number; heading: string | null; group: string | null } | null = null
   const close = () => {
     if (!current) return
-    const item = makeItem(doc, current)
+    const item = makeItem(doc, current, overlay)
     if (item) items.push(item)
     current = null
   }
@@ -296,15 +310,154 @@ export function readKeyFacts(doc: PMNode): KeyFactItem[] {
   return items
 }
 
-function makeItem(doc: PMNode, span: { from: number; to: number; heading: string | null }): KeyFactItem | null {
-  const content = (doc.slice(span.from, span.to, true).content.toJSON() as JSONContent[] | null) ?? []
-  numberFromStart(doc.resolve(span.from), content)
+function makeItem(doc: PMNode, span: { from: number; to: number; heading: string | null }, overlay: Overlay[]): KeyFactItem | null {
+  const content = sliceOf(doc, span.from, span.to)
   const cleaned = collapse(clean(content))
   // A fact of nothing but spaces is a slip, not a fact.
   if (!cleaned.length) return null
   const first = doc.nodeAt(span.from)
   const picture = first?.type.name === 'image' && span.to === span.from + first.nodeSize
-  return { from: span.from, to: span.to, heading: span.heading, picture, content: cleaned }
+  const item: KeyFactItem = { from: span.from, to: span.to, heading: span.heading, picture, content: cleaned }
+  const page = pageOf(doc, span.from, span.to, overlay)
+  if (page) item.page = page
+  return item
+}
+
+/** The note between two positions, cut out with the blocks around it; a numbered list keeps its count. */
+function sliceOf(doc: PMNode, from: number, to: number): JSONContent[] {
+  const content = (doc.slice(from, to, true).content.toJSON() as JSONContent[] | null) ?? []
+  numberFromStart(doc.resolve(from), content)
+  return content
+}
+
+/* ---------- Free pictures and handwriting beside a fact ---------- */
+
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+/** One stored overlay item, checked: anything malformed is left out rather than drawn wrongly. */
+function isOverlay(value: unknown): value is Overlay {
+  if (!value || typeof value !== 'object') return false
+  const o = value as Record<string, unknown>
+  if (typeof o.id !== 'string' || typeof o.a !== 'string' || !o.a) return false
+  if (!finite(o.x) || !finite(o.y) || !finite(o.w) || !finite(o.h) || o.w < 0 || o.h < 0) return false
+  if (o.t === 'i') return typeof o.src === 'string' && o.src !== '' && (o.l == null || o.l === 'b' || o.l === 'w')
+  if (o.t === 's') return typeof o.p === 'string' && finite(o.s) && o.s > 0 && (o.c === 'auto' || safeColor(o.c) != null)
+  return false
+}
+
+/** The note's free pictures and pen strokes that sit beside a block: pinned ones have lost theirs for now. */
+function freeItems(doc: PMNode): Overlay[] {
+  const value = doc.attrs.overlay as unknown
+  return Array.isArray(value) ? value.filter((o): o is Overlay => isOverlay(o) && !o.pin) : []
+}
+
+/** Where a block's words, pictures and formulas start and end: spaces and line breaks don't count. Null when it has none. */
+function contentSpan(node: PMNode, pos: number): { from: number; to: number } | null {
+  if (node.isLeaf) return { from: pos, to: pos + node.nodeSize }
+  let from = -1
+  let to = -1
+  node.descendants((child, offset) => {
+    const shown = child.isText ? /\S/.test(child.text ?? '') : child.isLeaf && child.type.name !== 'hardBreak'
+    if (shown) {
+      const at = pos + 1 + offset
+      if (from < 0) from = at
+      to = at + child.nodeSize
+    }
+    return true
+  })
+  return from < 0 ? null : { from, to }
+}
+
+/**
+ * The blocks, of those with an id in `wanted`, that lie wholly inside a fact: everything they show
+ * is part of it. The fact itself starts and ends at its words, inside the blocks around them.
+ */
+function anchorsInside(doc: PMNode, from: number, to: number, wanted: ReadonlySet<string>): Map<string, { from: number; to: number }> {
+  const found = new Map<string, { from: number; to: number }>()
+  doc.nodesBetween(from, to, (node, pos) => {
+    const id = node.attrs.bid as unknown
+    if (typeof id !== 'string' || !wanted.has(id) || found.has(id)) return true
+    const end = pos + node.nodeSize
+    const span = contentSpan(node, pos)
+    if (span ? from <= span.from && span.to <= to : from <= pos && end <= to) found.set(id, { from: pos, to: end })
+    return true
+  })
+  return found
+}
+
+/**
+ * The free pictures and pen strokes that belong to the fact between two positions: those anchored
+ * to a block wholly inside it. Pinned ones, and those beside a block the fact only partly covers, are left out.
+ */
+export function freeItemsFor(doc: PMNode, from: number, to: number): Overlay[] {
+  return itemsInside(doc, from, to, freeItems(doc)).items
+}
+
+function itemsInside(doc: PMNode, from: number, to: number, overlay: Overlay[]) {
+  if (!overlay.length) return { items: [], anchors: new Map<string, { from: number; to: number }>() }
+  const anchors = anchorsInside(doc, from, to, new Set(overlay.map((o) => o.a)))
+  return { items: overlay.filter((o) => anchors.has(o.a)), anchors }
+}
+
+/** The fact laid out like the note, when it has free items beside it; null when it has none or holds a table. */
+function pageOf(doc: PMNode, from: number, to: number, overlay: Overlay[]): FactPage | null {
+  const { items, anchors } = itemsInside(doc, from, to, overlay)
+  if (!items.length) return null
+  // Out to the whole of each anchor block, which adds only its spaces and empty lines: they shape the layout.
+  let start = from
+  let end = to
+  for (const id of new Set(items.map((o) => o.a))) {
+    const block = anchors.get(id)!
+    start = Math.min(start, block.from)
+    end = Math.max(end, block.to)
+  }
+  const content = sliceOf(doc, start, end)
+  if (hasTable(content)) return null
+  return { content: pageClean(content), items }
+}
+
+function hasTable(nodes: JSONContent[]): boolean {
+  return nodes.some((n) => TABLE_PARTS.has(n.type ?? '') || hasTable(n.content ?? []))
+}
+
+/** Blocks shown in a fact laid out like the note. */
+const PAGE_BLOCKS = new Set(['paragraph', 'heading', 'blockquote', 'codeBlock', 'bulletList', 'orderedList', 'taskList', 'listItem', 'taskItem'])
+
+/** A block id that is safe to put in an attribute. */
+const safeBid = (value: unknown): string | null => (typeof value === 'string' && /^[\w-]{1,64}$/.test(value) ? value : null)
+
+/** A length that is safe to put in a style, such as a font size or a picture's width. */
+export function safeLength(value: unknown): string | null {
+  return typeof value === 'string' && /^\d{1,4}(\.\d{1,3})?(px|pt|em|rem|%)$/.test(value.trim()) ? value.trim() : null
+}
+
+/** What a fact laid out like the note keeps: the same as `clean`, but every block, space and empty line, and font sizes. */
+function pageClean(nodes: JSONContent[]): JSONContent[] {
+  const out: JSONContent[] = []
+  for (const node of nodes) {
+    const type = node.type ?? ''
+    const bid = safeBid(node.attrs?.bid)
+    const id = bid ? { bid } : {}
+    if (type === 'text') out.push(cleanText(node, true))
+    else if (type === 'hardBreak') out.push({ type })
+    else if (type === 'mathInline' || type === 'mathBlock') out.push({ type, attrs: { tex: String(node.attrs?.tex ?? '') } })
+    else if (type === 'horizontalRule') out.push(bid ? { type, attrs: id } : { type })
+    else if (type === 'image') {
+      const src = node.attrs?.src
+      if (typeof src !== 'string' || !src) continue
+      const attrs: Record<string, unknown> = { src, ...id }
+      const width = safeLength(node.attrs?.width)
+      const align = node.attrs?.align
+      if (width) attrs.width = width
+      if (align === 'center' || align === 'right') attrs.align = align
+      out.push({ type, attrs })
+    } else if (PAGE_BLOCKS.has(type)) {
+      const attrs = { ...keptAttrs(node).attrs, ...id }
+      const content = pageClean(node.content ?? [])
+      out.push(Object.keys(attrs).length ? { type, attrs, content } : { type, content })
+    } else out.push(...pageClean(node.content ?? []))
+  }
+  return out
 }
 
 /** A slice opens at its start inside the lists it was cut from; a numbered one keeps counting from the item it was cut at. */
@@ -377,11 +530,12 @@ function clean(nodes: JSONContent[]): JSONContent[] {
   return out
 }
 
-function cleanText(node: JSONContent): JSONContent {
+/** `sized` keeps font sizes too, for a fact laid out like the note. */
+function cleanText(node: JSONContent, sized = false): JSONContent {
   const marks: { type: string; attrs?: Record<string, unknown> }[] = []
   for (const m of node.marks ?? []) {
     if (SHOWN_MARKS.has(m.type)) marks.push({ type: m.type })
-    // Highlight and text colour and font; the size is left out so a fact reads evenly.
+    // Highlight and text colour and font; the size is left out so a fact reads evenly (but kept when laid out like the note).
     else if (m.type === 'highlight') {
       const color = safeColor(m.attrs?.color)
       if (color) marks.push({ type: 'highlight', attrs: { color } })
@@ -391,6 +545,8 @@ function cleanText(node: JSONContent): JSONContent {
       const fontFamily = safeFont(m.attrs?.fontFamily)
       if (color) attrs.color = color
       if (fontFamily) attrs.fontFamily = fontFamily
+      const fontSize = sized ? safeLength(m.attrs?.fontSize) : null
+      if (fontSize) attrs.fontSize = fontSize
       if (Object.keys(attrs).length) marks.push({ type: 'textStyle', attrs })
     } else if (m.type === 'link') marks.push({ type: 'link' })
   }

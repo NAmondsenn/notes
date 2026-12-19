@@ -4,7 +4,7 @@ import { Node as PMNode } from '@tiptap/pm/model'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { extensions } from './extensions'
-import { keyFactText, readKeyFacts, selectKeyFact } from './keyFacts'
+import { freeItemsFor, keyFactText, readKeyFacts, selectKeyFact } from './keyFacts'
 
 let editor: Editor | null = null
 afterEach(() => {
@@ -502,5 +502,83 @@ describe('key facts', () => {
       ed.commands.setContent(html)
       expect(texts(ed)).toEqual(['First', 'Second', 'Picture'])
     })
+  })
+})
+
+describe('free pictures and handwriting beside a fact', () => {
+  const schema = getSchema(extensions)
+  const mark = (id: string) => [{ type: 'keyFact', attrs: { id } }]
+  const t = (text: string, group?: string) => (group ? { type: 'text', text, marks: mark(group) } : { type: 'text', text })
+  const para = (bid: string | null, ...content: object[]) => ({ type: 'paragraph', attrs: bid ? { bid } : {}, content })
+  const item = (...content: object[]) => ({ type: 'listItem', content })
+  const picture = (id: string, a: string, extra: object = {}) => ({ t: 'i', id, a, x: 200, y: 10, w: 60, h: 20, src: SRC, ...extra })
+  const stroke = (id: string, a: string) => ({ t: 's', id, a, x: 5, y: 5, w: 10, h: 10, c: 'auto', s: 2, p: '0,0,20,20' })
+
+  const GAP = 'Inner loop never executed so          = N-1'
+  const doc = (overlay: object[], list: object[] = [item(para(null, t(GAP, 'g1')))]) =>
+    PMNode.fromJSON(schema, {
+      type: 'doc',
+      attrs: { overlay },
+      content: [
+        para('P0', t('Unmarked intro')),
+        { type: 'bulletList', attrs: { bid: 'L1' }, content: list },
+        para('P2', t('Then '), t('partly', 'g2'), t(' more')),
+      ],
+    })
+
+  test('a fact gets the pictures and strokes anchored to a block wholly inside it', () => {
+    const facts = readKeyFacts(doc([picture('p1', 'L1'), stroke('s1', 'L1'), picture('out', 'P0'), picture('pin', 'L1', { pin: 1 }), picture('part', 'P2')]))
+    expect(facts.map(keyFactText)).toEqual([GAP.replace(/\s+/g, ' '), 'partly'])
+    expect(facts[0].page?.items.map((o) => o.id)).toEqual(['p1', 's1'])
+    // Anchored to a block the fact only partly covers: left out for now.
+    expect(facts[1].page).toBeUndefined()
+  })
+
+  test('freeItemsFor leaves out items outside, partly inside, or pinned', () => {
+    const d = doc([picture('p1', 'L1'), picture('out', 'P0'), picture('pin', 'L1', { pin: 1 }), picture('part', 'P2')])
+    const [listFact, partFact] = readKeyFacts(d)
+    expect(freeItemsFor(d, listFact.from, listFact.to).map((o) => o.id)).toEqual(['p1'])
+    expect(freeItemsFor(d, partFact.from, partFact.to)).toEqual([])
+    // The whole note covers every block.
+    expect(freeItemsFor(d, 0, d.content.size).map((o) => o.id)).toEqual(['p1', 'out', 'part'])
+  })
+
+  test('a fact with free items keeps the note layout: the list unwrapped, its id, and every space', () => {
+    const facts = readKeyFacts(doc([picture('p1', 'L1')]))
+    // What the page showed before is unchanged: a single bullet shows as its line.
+    expect(facts[0].content).toEqual([{ type: 'paragraph', content: [{ type: 'text', text: GAP }] }])
+    const [list] = facts[0].page!.content
+    expect(list.type).toBe('bulletList')
+    expect(list.attrs?.bid).toBe('L1')
+    expect(list.content![0].content![0].content![0].text).toBe(GAP)
+  })
+
+  test('unmarked spaces and empty lines inside the anchor block are kept for the layout', () => {
+    const list = [item(para(null, t('   '), t('lead', 'g1'))), item(para(null)), item(para(null, t('tail', 'g1'), t('  ')))]
+    const facts = readKeyFacts(doc([picture('p1', 'L1')], list))
+    expect(facts[0].page?.items.map((o) => o.id)).toEqual(['p1'])
+    const items = facts[0].page!.content[0].content!
+    expect(items).toHaveLength(3)
+    expect(items[0].content![0].content!.map((n) => n.text)).toEqual(['   ', 'lead'])
+    expect(items[1].content![0].content ?? []).toEqual([])
+    expect(items[2].content![0].content!.map((n) => n.text)).toEqual(['tail', '  '])
+  })
+
+  test('words outside the fact in the anchor block make it only partly inside', () => {
+    const list = [item(para(null, t('lead', 'g1'))), item(para(null, t('unmarked')))]
+    const facts = readKeyFacts(doc([picture('p1', 'L1')], list))
+    expect(facts[0].page).toBeUndefined()
+  })
+
+  test('a font size is kept for the layout, but not in the plain fact', () => {
+    const sized = { type: 'text', text: 'Big', marks: [...mark('g1'), { type: 'textStyle', attrs: { fontSize: '18pt', color: null, fontFamily: null } }] }
+    const facts = readKeyFacts(doc([picture('p1', 'L1')], [item(para(null, sized))]))
+    expect(JSON.stringify(facts[0].content)).not.toContain('18pt')
+    expect(facts[0].page!.content[0].content![0].content![0].content![0].marks).toContainEqual({ type: 'textStyle', attrs: { fontSize: '18pt' } })
+  })
+
+  test('a malformed overlay item is ignored', () => {
+    const facts = readKeyFacts(doc([{ t: 'i', id: 'bad', a: 'L1', x: 'no', y: 0, w: 1, h: 1, src: SRC }, picture('p1', 'L1')]))
+    expect(facts[0].page?.items.map((o) => o.id)).toEqual(['p1'])
   })
 })

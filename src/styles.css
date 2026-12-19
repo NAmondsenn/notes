@@ -4086,6 +4086,128 @@ kbd {
   color: var(--ink-3);
 }
 
+/* A fact with free pictures or handwriting beside it (KeyFactPage.tsx): laid out like the note,
+   under the editor's own .doc rules at the text column's width, then shrunk to fit. */
+.kf-page {
+  display: block;
+  padding: 5px 6px;
+  border-radius: 5px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kf-page:hover {
+  background: var(--accent-soft);
+}
+
+.kf-page:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.kf-page-fit {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.kf-page-sheet {
+  position: absolute;
+  z-index: 1;
+  transform-origin: 0 0;
+  font-family: var(--doc-font);
+}
+
+/* What the editor adds to .doc: spaces kept as typed (a gap left for a picture stays a gap), no ligatures. */
+.doc.kf-page-doc {
+  display: flow-root;
+  min-height: 0;
+  white-space: pre-wrap;
+  white-space: break-spaces;
+  overflow-wrap: break-word;
+  font-variant-ligatures: none;
+  font-feature-settings: 'liga' 0;
+}
+
+.kf-page-doc li {
+  position: relative;
+}
+
+.kf-page-doc pre {
+  white-space: pre-wrap;
+}
+
+.kf-page-doc img.kf-wrap-float {
+  max-width: none;
+  border-radius: 2px;
+}
+
+.kf-page-doc .kf-missing {
+  white-space: normal;
+}
+
+.kf-page-doc .kf-page-missing {
+  display: block;
+}
+
+.kf-page-box {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 1.05em;
+  height: 1.05em;
+  border: 1.5px solid var(--accent);
+  border-radius: 3px;
+}
+
+.kf-page-doc li[data-checked='true'] .kf-page-box {
+  background: var(--accent);
+}
+
+.kf-ink-under,
+.kf-ink-over {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.kf-ink-under {
+  z-index: 0;
+}
+
+.kf-ink-over {
+  z-index: 2;
+}
+
+.kf-ink-picture {
+  position: absolute;
+  max-width: none;
+  border-radius: 2px;
+}
+
+.kf-ink-missing {
+  position: absolute;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.3;
+  background: var(--hover);
+  outline: 1px dashed var(--line-strong);
+  outline-offset: -1px;
+}
+
+.kf-ink-stroke {
+  position: absolute;
+  overflow: visible;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--ink);
+}
+
+.kf-ink-stroke.is-marker {
+  opacity: 0.4;
+}
+
 /* Phones keep only a narrow margin. */
 @media (max-width: 700px) {
   .kf-dot {
@@ -4112,8 +4234,13 @@ kbd {
     break-inside: avoid-page;
   }
 
-  .kf-fact:hover {
+  .kf-fact:hover,
+  .kf-page:hover {
     background: none;
+  }
+
+  .kf-page {
+    break-inside: avoid;
   }
 
   .kf-fact img {

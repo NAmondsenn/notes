@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { getSchema, type JSONContent } from '@tiptap/core'
 import { Node as PMNode, type Schema } from '@tiptap/pm/model'
 import { Bookmark, ChevronRight, PanelLeft, Printer } from 'lucide-react'
@@ -8,9 +8,10 @@ import { folderPath, subtreeIds } from '../lib/folders'
 import type { Library } from '../lib/library'
 import type { NoteMeta, Notebook } from '../lib/types'
 import { extensions } from '../editor/extensions'
-import { isDark } from '../lib/color'
-import { readKeyFacts, safeColor, safeFont, type KeyFactItem } from '../editor/keyFacts'
+import { readKeyFacts, type KeyFactItem } from '../editor/keyFacts'
 import { DemoTopButton } from './DemoSignIn'
+import { KeyFactPage } from './KeyFactPage'
+import { TextRun } from './KeyFactText'
 
 let schema: Schema | null = null
 
@@ -138,7 +139,7 @@ export function KeyFactsView({
                         {fact.heading && fact.heading !== group.facts[index - 1]?.heading && (
                           <li className="kf-heading">{fact.heading}</li>
                         )}
-                        <li className={fact.content[0]?.type === 'bulletList' || fact.content[0]?.type === 'orderedList' ? 'kf-item starts-list' : 'kf-item'}>
+                        <li className={startsList(fact) ? 'kf-item starts-list' : 'kf-item'}>
                           <KeyFactsBlock fact={fact} onOpen={() => onOpenFact(group.note.id, index)} />
                         </li>
                       </Fragment>
@@ -159,20 +160,18 @@ export function KeyFactsView({
   )
 }
 
-const SHORTCUT = /Mac|iPhone|iPad/.test(navigator.platform) ? '⇧⌘K' : 'Ctrl+Shift+K'
-
-const TAGS: Record<string, string> = {
-  bold: 'strong',
-  italic: 'em',
-  underline: 'u',
-  strike: 's',
-  code: 'code',
-  subscript: 'sub',
-  superscript: 'sup',
+/** Whether a fact opens with a list, whose bullets take the place of the fact's own dot. */
+function startsList(fact: KeyFactItem): boolean {
+  const first = (fact.page?.content ?? fact.content)[0]?.type
+  return first === 'bulletList' || first === 'orderedList'
 }
+
+const SHORTCUT = /Mac|iPhone|iPad/.test(navigator.platform) ? '⇧⌘K' : 'Ctrl+Shift+K'
 
 /** One fact, shown the way it looks in the note: its lines, bullets and pictures in their places. */
 export function KeyFactsBlock({ fact, onOpen }: { fact: KeyFactItem; onOpen: () => void }) {
+  // With free pictures or handwriting beside it, laid out like the note so they land where they were.
+  if (fact.page) return <KeyFactPage page={fact.page} onOpen={onOpen} />
   return (
     <button type="button" className="kf-fact" title="Show in the note" onClick={onOpen}>
       <Nodes nodes={fact.content} />
@@ -198,31 +197,8 @@ function alignOf(node: JSONContent): { textAlign: 'center' | 'right' | 'justify'
 function Node({ node }: { node: JSONContent }) {
   const kids = node.content ? <Nodes nodes={node.content} /> : null
   switch (node.type) {
-    case 'text': {
-      let out: ReactNode = node.text
-      for (const mark of node.marks ?? []) {
-        const Tag = TAGS[mark.type] as 'strong' | undefined
-        if (Tag) out = <Tag>{out}</Tag>
-        else if (mark.type === 'highlight') {
-          const color = safeColor(mark.attrs?.color)
-          if (color) out = <mark className="kf-mark" style={{ backgroundColor: color, color: isDark(color) ? '#ffffff' : '#1d1d1b' }}>{out}</mark>
-        } else if (mark.type === 'textStyle') {
-          const color = safeColor(mark.attrs?.color)
-          const fontFamily = safeFont(mark.attrs?.fontFamily)
-          if (color || fontFamily) {
-            out = (
-              <span className="kf-colour" style={{ color: color ?? undefined, fontFamily: fontFamily ?? undefined }}>
-                {out}
-              </span>
-            )
-          }
-        } else if (mark.type === 'link') {
-          // Not an anchor: the whole fact is a button.
-          out = <span className="kf-link">{out}</span>
-        }
-      }
-      return <>{out}</>
-    }
+    case 'text':
+      return <TextRun node={node} />
     case 'hardBreak':
       return <br />
     case 'mathInline':

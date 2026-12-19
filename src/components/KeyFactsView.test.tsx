@@ -3,6 +3,8 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { KeyFactsBlock } from './KeyFactsView'
+import { placeFree } from './KeyFactPage'
+import type { Overlay } from '../ink/model'
 import type { KeyFactItem } from '../editor/keyFacts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -121,5 +123,93 @@ describe('KeyFactsBlock', () => {
     expect(host.querySelector('.kf-colour')).toBeNull()
     expect((host.querySelector('mark') as HTMLElement | null)?.getAttribute('style') ?? '').not.toContain('expression')
     expect(host.innerHTML).not.toContain('javascript')
+  })
+})
+
+describe('a fact with free pictures and handwriting', () => {
+  const GAP = 'Inner loop never executed so          = N-1'
+  const pic = { t: 'i' as const, id: 'p1', a: 'L1', x: 200, y: 10, w: 60, h: 20, src: 'data:image/png;base64,BBBB' }
+  const ink = { t: 's' as const, id: 's1', a: 'L1', x: 4, y: 6, w: 10, h: 10, c: 'auto', s: 2, p: '0,0,20,20' }
+  const page = (items: Overlay[]): KeyFactItem => ({
+    ...fact,
+    content: [text(GAP)],
+    page: {
+      content: [{ type: 'bulletList', attrs: { bid: 'L1' }, content: [{ type: 'listItem', content: [text(GAP)] }] }],
+      items,
+    },
+  })
+
+  // jsdom lays nothing out: the list sits 40 down the column, and the fact has half the column's width.
+  let restore: (() => void)[] = []
+  beforeEach(() => {
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const top = this.dataset.bid === 'L1' ? 40 : 0
+      return { x: 0, y: top, top, left: 0, right: 0, bottom: top, width: 0, height: 0, toJSON: () => ({}) } as DOMRect
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains('kf-page-fit') ? 313 : 0
+      },
+    })
+    restore = [() => rect.mockRestore(), () => delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth]
+  })
+  afterEach(() => restore.forEach((r) => r()))
+
+  test('placeFree puts an item at its anchor top plus y, all scaled to fit', () => {
+    const out = placeFree([pic], new Map([['L1', 40]]), { docHeight: 100, available: 313 })
+    expect(out.scale).toBe(0.5)
+    expect(out.boxes).toEqual([{ item: pic, left: 100, top: 25, width: 30, height: 10 }])
+    expect(out.height).toBe(50)
+  })
+
+  test('placeFree makes room for an item past the column, and never enlarges', () => {
+    const wide = { ...pic, x: -26, y: -60 }
+    const out = placeFree([wide], new Map([['L1', 40]]), { docHeight: 100, available: 2000 })
+    expect(out.scale).toBe(1)
+    // 26 to the left of the column and 20 above the text.
+    expect(out.sheetLeft).toBe(26)
+    expect(out.sheetTop).toBe(20)
+    expect(out.boxes[0]).toMatchObject({ left: 0, top: 0 })
+    expect(out.height).toBe(120)
+  })
+
+  test('the picture is drawn over the gap in its line, scaled with the text', () => {
+    const open = vi.fn()
+    show(page([pic, ink]), open)
+    expect(host.querySelector('button.kf-fact')).toBeNull()
+    const sheet = host.querySelector('.kf-page-doc') as HTMLElement
+    expect(sheet.classList.contains('doc')).toBe(true)
+    expect(sheet.querySelector('ul[data-bid="L1"] > li > p')?.textContent).toBe(GAP)
+    expect((host.querySelector('.kf-page-sheet') as HTMLElement).style.transform).toBe('scale(0.5)')
+    const img = host.querySelector('img.kf-ink-picture') as HTMLImageElement
+    expect(img.getAttribute('src')).toBe(pic.src)
+    expect(img.style.left).toBe('100px')
+    expect(img.style.top).toBe('25px')
+    expect(img.style.width).toBe('30px')
+    expect(img.style.height).toBe('10px')
+    const svg = host.querySelector('svg.kf-ink-stroke') as SVGElement
+    expect(svg.querySelector('path')?.getAttribute('stroke')).toBe('currentColor')
+    act(() => (host.querySelector('.kf-page') as HTMLElement).click())
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  test('a picture behind the text goes under it, and one not on this device yet says so', () => {
+    show(page([{ ...pic, l: 'b' }, { ...pic, id: 'p2', src: 'asset:abc' }]))
+    expect(host.querySelector('.kf-ink-under img.kf-ink-picture')).not.toBeNull()
+    expect(host.querySelector('.kf-ink-over img')).toBeNull()
+    expect(host.querySelector('.kf-ink-over .kf-missing')?.textContent).toContain('Picture still on its way to this device')
+  })
+
+  test('a wrapped picture floats at the start of its paragraph', () => {
+    const wrap = { ...pic, x: 500, a: 'P1', l: 'w' as const }
+    show({
+      ...fact,
+      page: { content: [{ type: 'paragraph', attrs: { bid: 'P1' }, content: [{ type: 'text', text: 'Around it' }] }], items: [wrap] },
+    })
+    const float = host.querySelector('p[data-bid="P1"] > img.kf-wrap-float') as HTMLImageElement
+    expect(float).not.toBeNull()
+    expect(float.getAttribute('style')).toMatch(/float: ?right/)
+    expect(host.querySelector('img.kf-ink-picture')).toBeNull()
   })
 })

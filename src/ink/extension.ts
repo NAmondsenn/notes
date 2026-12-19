@@ -72,18 +72,19 @@ export interface AnchorTops {
 const MIN_BESIDE = 140
 
 /** The block a wrapped picture sits in: where its text starts across the column, and how wide it is. */
-interface Span {
+export interface Span {
   left: number
   width: number
   /** In a list, where bullets and numbers hang to the left of the text and need room of their own. */
   listed: boolean
 }
 
-const WHOLE_COLUMN: Span = { left: 0, width: COLUMN_WIDTH, listed: false }
+export const WHOLE_COLUMN: Span = { left: 0, width: COLUMN_WIDTH, listed: false }
 /** Extra space between a picture and list text to its right, for the bullets. */
 const BULLET_ROOM = 12
 
-function floatStyle(picture: Picture, host: Span): string {
+/** The style of a wrapped picture's float in its block (also used by the Key facts page). */
+export function floatStyle(picture: Picture, host: Span): string {
   // It hangs from whichever side of its block it is nearer, and the text takes the other side.
   const onLeft = picture.x + picture.w / 2 < host.left + host.width / 2
   const top = Math.max(0, picture.y)
