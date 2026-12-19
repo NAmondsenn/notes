@@ -193,8 +193,23 @@ describe('Backspace after a list that ends in a code block or table', () => {
     caret(ed, 'plain')
     expect(backspace(ed)).toBe(true)
     expect(ed.getHTML()).toBe(`${CODE}<p>plain <strong>bold</strong></p>`)
-    expect(ed.state.selection).toBeInstanceOf(NodeSelection)
-    expect((ed.state.selection as NodeSelection).node.type.name).toBe('codeBlock')
+    expect(ed.state.selection).toBeInstanceOf(TextSelection)
+  })
+
+  test('Backspace then typing keeps the code and adds to its end (non-empty line)', () => {
+    const ed = make(`${CODE}<p>plain</p>`)
+    caret(ed, 'plain')
+    backspace(ed)
+    ed.commands.insertContent('x')
+    expect(ed.getHTML()).toBe('<ul><li><p>one</p><pre><code>x = 1x</code></pre></li></ul><p>plain</p>')
+  })
+
+  test('Backspace then typing keeps the code and adds to its end (empty line)', () => {
+    const ed = make(`${CODE}<p></p>`)
+    caretInEmpty(ed, 1)
+    backspace(ed)
+    ed.commands.insertContent('x')
+    expect(ed.getHTML()).toBe('<ul><li><p>one</p><pre><code>x = 1x</code></pre></li></ul>')
   })
 
   test('a marked line is not pulled in either', () => {

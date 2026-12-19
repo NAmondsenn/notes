@@ -275,9 +275,12 @@ const ListLeave = Extension.create({
         }
         const empty = $from.parent.content.size === 0
         if (!last.isTextblock || last.type.spec.code) {
-          // Never pull the line into the list: select the picture, table or code block (a second Backspace deletes it).
+          // Never pull the line into the list. A picture or table is selected (a second Backspace deletes it); a
+          // code block gets the caret at the end of its text, as a selected block would show nothing.
           const tr = empty ? state.tr.delete($from.before(), $from.after()) : state.tr
-          tr.setSelection(NodeSelection.create(tr.doc, lastPos))
+          tr.setSelection(
+            last.isTextblock ? TextSelection.create(tr.doc, lastPos + last.nodeSize - 1) : NodeSelection.create(tr.doc, lastPos),
+          )
           view.dispatch(tr.scrollIntoView())
           return true
         }
