@@ -9,3 +9,5 @@ notes-server.tgz
 test-results
 playwright-report
 public/pdfjs/
+.superpowers/
+docs/superpowers/

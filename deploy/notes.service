@@ -1,5 +1,5 @@
 # systemd unit for the Notes server.
-# Install as /etc/systemd/system/notes.service (see README, "Sync between devices").
+# Install as /etc/systemd/system/notes.service (see README, "Deployment").
 
 [Unit]
 Description=Notes server
@@ -11,12 +11,12 @@ User=notes
 Group=notes
 WorkingDirectory=/opt/notes
 # Holds TIDAL_URL, TIDAL_PUBLIC_URL, TIDAL_APP_KEY, TIDAL_ADMIN_ACCOUNT_ID and, if wanted,
-# NOTES_PICTURE_LIMIT_BYTES (README, "Settings: Tidal and summaries"). Keep it
+# NOTES_PICTURE_LIMIT_BYTES (README, "Configuration"). Keep it
 # readable by root only.
 EnvironmentFile=/etc/notes.env
 Environment=NOTES_DATA=/var/lib/notes
 Environment=PORT=8787
-# Node 24 from /opt/node24: the accounts version needs Node 22 or later, and /usr/bin/node on the container is v20.
+# Node 24 from /opt/node24: this version needs Node 22.13 or later, newer than many distributions ship.
 # --expose-gc lets the server hand memory back straight after each AI summary (a request can be about 10 MB).
 ExecStart=/opt/node24/bin/node --expose-gc /opt/notes/server/server.mjs
 Restart=on-failure

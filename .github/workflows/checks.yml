@@ -1,7 +1,5 @@
 # Runs on every push and pull request: the app's tests, the server's tests, and a build (which also
-# type-checks). This repo is private and the workflow cannot clone the tidal repo beside it, so the
-# five server tests that start the real Tidal skip themselves here and the rest run. Run those five
-# on CT 109, where ../tidal is checked out.
+# type-checks). The server tests run against a stand-in for Tidal, so no Tidal checkout is needed.
 name: Checks
 
 on:

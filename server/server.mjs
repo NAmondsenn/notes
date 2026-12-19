@@ -4,7 +4,7 @@
  *
  * Serves the built app and keeps one copy of the notes so that all of one
  * person's devices stay in step. It has no dependencies beyond Node itself
- * (version 18 or newer) and stores everything as plain files under NOTES_DATA.
+ * (version 22.13 or newer) and stores everything as plain files under NOTES_DATA.
  *
  * A visitor who is not signed in is shown a demo that runs entirely in the page; the page only asks /api/auth-options
  * whether Tidal offers Google.

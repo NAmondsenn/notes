@@ -265,7 +265,7 @@ test("Tidal's blankUrl reaches the page through /api/tidal unchanged", async (t)
 
 test('only a connection from this machine is answered, whatever key it carries', async () => {
   for (const address of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) assert.equal(fromThisMachine({ socket: { remoteAddress: address } }), true, address)
-  for (const address of ['10.10.0.112', '::ffff:10.10.0.5', '192.168.1.2', '127.0.0.2', '', undefined]) {
+  for (const address of ['10.0.0.12', '::ffff:10.0.0.5', '192.168.1.2', '127.0.0.2', '', undefined]) {
     assert.equal(fromThisMachine({ socket: { remoteAddress: address } }), false, String(address))
   }
   assert.equal(fromThisMachine({}), false)
@@ -277,7 +277,7 @@ test('only a connection from this machine is answered, whatever key it carries',
     await handle(req, res, '/internal/tidal/notes')
     return res
   }
-  const lan = await call('10.10.0.5')
+  const lan = await call('10.0.0.5')
   assert.equal(lan.status, 403)
   assert.equal(JSON.parse(lan.body).error, 'Internal routes are not open from outside.')
   // From this machine it gets past the guard (and is then refused for its bad account header).

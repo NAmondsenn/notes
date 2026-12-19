@@ -1,6 +1,5 @@
 // Starts the real Notes server as a child process on a free port with temporary data, against the fake Tidal, signed in
-// as the admin, and checks the summary and picture routes. (The folder tests that used the real Tidal come back on the
-// fake in the task that puts the Tidal rounds back.)
+// as the admin, and checks the summary and picture routes.
 // Run with: npm run test:server
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
