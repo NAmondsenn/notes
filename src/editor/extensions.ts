@@ -183,7 +183,7 @@ const NoteHighlight = Highlight.extend({
   },
 })
 
-/** The three kinds of list, by node name: the toolbar button's name, its item, and its toggle. */
+/** The three kinds of list, by list node name: its item and its toggle. */
 const LISTS = {
   bulletList: { item: 'listItem', toggle: 'toggleBulletList' },
   orderedList: { item: 'listItem', toggle: 'toggleOrderedList' },
@@ -248,7 +248,22 @@ const ListLeave = Extension.create({
         if (!['paragraph', 'heading'].includes($from.parent.type.name)) return false
         const index = $from.index(0)
         if (index === 0 || !(doc.child(index - 1).type.name in LISTS)) return false
-        if ($from.parent.content.size > 0) return joinTextblockBackward(state, view.dispatch)
+        // Follow the list down to the last thing in it: a line of text, or a picture or table.
+        let last: PMNode = doc.child(index - 1)
+        let lastPos = $from.before() - last.nodeSize
+        while (last.lastChild && !last.isTextblock && last.type.name !== 'table') {
+          lastPos += 1 + last.content.size - last.lastChild.nodeSize
+          last = last.lastChild
+        }
+        const empty = $from.parent.content.size === 0
+        if (!last.isTextblock) {
+          // Never pull the line into the list: select the picture or table (a second Backspace deletes it).
+          const tr = empty ? state.tr.delete($from.before(), $from.after()) : state.tr
+          tr.setSelection(NodeSelection.create(tr.doc, lastPos))
+          view.dispatch(tr.scrollIntoView())
+          return true
+        }
+        if (!empty) return joinTextblockBackward(state, view.dispatch)
         const tr = state.tr.delete($from.before(), $from.after())
         tr.setSelection(TextSelection.near(tr.doc.resolve($from.before() - 1), -1))
         view.dispatch(tr.scrollIntoView())

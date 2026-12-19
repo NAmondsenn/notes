@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { Editor } from '@tiptap/core'
-import { TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { afterEach, describe, expect, test } from 'vitest'
 import { extensions } from './extensions'
 
@@ -89,6 +89,45 @@ describe('Backspace after a list', () => {
     backspace(ed)
     expect(ed.getHTML()).toBe('<p>aboveplain</p>')
     expect(around(ed)).toEqual(['above', 'plain'])
+  })
+})
+
+describe('Backspace after a list that ends in a picture', () => {
+  const IMG = '<img src="data:image/png;base64,AAAA">'
+  const LIST_IMG = `<ul><li><p>one</p>${IMG}</li></ul>`
+
+  test('an empty line is removed and the picture is selected', () => {
+    const ed = make(`${LIST_IMG}<p></p><p>after</p>`)
+    caretInEmpty(ed, 1)
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe(`${LIST_IMG}<p>after</p>`)
+    expect(ed.state.selection instanceof NodeSelection && ed.state.selection.node.type.name).toBe('image')
+  })
+
+  test('a line with text stays put and is never made a bullet; the picture is selected', () => {
+    const ed = make(`${LIST_IMG}<p>plain</p>`)
+    caret(ed, 'plain')
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe(`${LIST_IMG}<p>plain</p>`)
+    expect(ed.state.selection instanceof NodeSelection && ed.state.selection.node.type.name).toBe('image')
+  })
+})
+
+describe('undo and shortcuts', () => {
+  test('one undo puts back the line after a Backspace', () => {
+    const ed = make(`${LIST}<p>plain</p>`)
+    caret(ed, 'plain')
+    backspace(ed)
+    ed.commands.undo()
+    expect(ed.getHTML()).toBe(`${LIST}<p>plain</p>`)
+  })
+
+  test('Mod-Shift-8 gives a plain line under a bullet its own bullet', () => {
+    const ed = make('<ul><li><p>one</p><p>two</p></li></ul>')
+    caret(ed, 'two')
+    const event = new KeyboardEvent('keydown', { key: '8', code: 'Digit8', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true })
+    ed.view.someProp('handleKeyDown', (f) => f(ed.view, event))
+    expect(ed.getHTML()).toBe(LIST)
   })
 })
 
