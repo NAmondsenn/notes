@@ -184,3 +184,90 @@ describe('list buttons on a plain line under a bullet', () => {
     expect(ed.getHTML()).toContain('<p>one</p></div></li><li data-checked="false" data-type="taskItem"><label>')
   })
 })
+
+describe('Backspace after a list that ends in a code block or table', () => {
+  const CODE = '<ul><li><p>one</p><pre><code>x = 1</code></pre></li></ul>'
+
+  test('a formatted line is not pulled in as a bullet; the code block is selected', () => {
+    const ed = make(`${CODE}<p>plain <strong>bold</strong></p>`)
+    caret(ed, 'plain')
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe(`${CODE}<p>plain <strong>bold</strong></p>`)
+    expect(ed.state.selection).toBeInstanceOf(NodeSelection)
+    expect((ed.state.selection as NodeSelection).node.type.name).toBe('codeBlock')
+  })
+
+  test('a marked line is not pulled in either', () => {
+    const ed = make(`${CODE}<p><span data-key-fact="">fact</span></p>`)
+    caret(ed, 'fact')
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe(`${CODE}<p><span data-key-fact="" class="key-fact">fact</span></p>`)
+  })
+
+  test('a plain line is never joined into the code', () => {
+    const ed = make(`${CODE}<p>Then run it</p>`)
+    caret(ed, 'Then')
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe(`${CODE}<p>Then run it</p>`)
+  })
+
+  test('an empty line is deleted', () => {
+    const ed = make(`${CODE}<p></p>`)
+    caretInEmpty(ed, 1)
+    expect(backspace(ed)).toBe(true)
+    expect(ed.getHTML()).toBe(CODE)
+  })
+
+  test('a list ending in a table keeps a plain line out', () => {
+    const ed = make('<ul><li><p>one</p><table><tr><td><p>c</p></td></tr></table></li></ul><p>plain</p>')
+    caret(ed, 'plain')
+    expect(backspace(ed)).toBe(true)
+    expect(ed.state.doc.childCount).toBe(2)
+  })
+})
+
+describe('the list button on several lines, and on lines that cannot split', () => {
+  test('several plain lines under a bullet each get their own bullet and the line above keeps its own', () => {
+    const ed = make('<ul><li><p>one</p><p>two</p><p>three</p></li></ul>')
+    const doc = ed.state.doc
+    let a = -1
+    let b = -1
+    doc.descendants((n, pos) => {
+      if (n.isText && n.text === 'two') a = pos + 1
+      if (n.isText && n.text === 'three') b = pos + 2
+    })
+    ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(doc, a, b)))
+    ed.commands.toggleListKeepingLine('bulletList')
+    expect(ed.getHTML()).toBe('<ul><li><p>one</p></li><li><p>two</p></li><li><p>three</p></li></ul>')
+  })
+
+  test('a heading below a bullet line does not throw', () => {
+    const ed = make('<ul><li><p>one</p><h2>two</h2></li></ul>')
+    caret(ed, 'two')
+    expect(() => ed.commands.toggleListKeepingLine('bulletList')).not.toThrow()
+    expect(ed.state.doc.textContent).toBe('onetwo')
+  })
+
+  test('a code block below a bullet line does not throw', () => {
+    const ed = make('<ul><li><p>one</p><pre><code>two</code></pre></li></ul>')
+    caret(ed, 'two')
+    expect(() => ed.commands.toggleListKeepingLine('bulletList')).not.toThrow()
+    expect(ed.state.doc.textContent).toBe('onetwo')
+  })
+})
+
+describe('Backspace after typing a heading rule under a list', () => {
+  test('undoes the rule instead of deleting the line', () => {
+    const ed = make(`${LIST}<p></p>`)
+    caretInEmpty(ed, 1)
+    for (const ch of ['#', '#', ' ']) {
+      const { from, to } = ed.state.selection
+      ed.view.someProp('handleTextInput', (f) => f(ed.view, from, to, ch, () => ed.state.tr.insertText(ch, from, to)))
+        || ed.view.dispatch(ed.state.tr.insertText(ch, from, to))
+    }
+    expect(ed.getHTML()).toContain('<h2></h2>')
+    backspace(ed)
+    expect(ed.getHTML()).toBe(`${LIST}<p>## </p>`)
+  })
+})
+

@@ -2,6 +2,7 @@ import { Extension, type Editor } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { joinTextblockBackward } from '@tiptap/pm/commands'
 import { NodeSelection, TextSelection, type SelectionRange } from '@tiptap/pm/state'
+import { canSplit } from '@tiptap/pm/transform'
 import StarterKit from '@tiptap/starter-kit'
 import { Placeholder } from '@tiptap/extensions'
 import TextAlign from '@tiptap/extension-text-align'
@@ -216,17 +217,32 @@ const ListLeave = Extension.create({
         ({ state, tr, dispatch, commands }) => {
           const { $from, $to } = state.selection
           const { item, toggle } = LISTS[list]
-          // The line must sit directly in a list item of this list, below the item's first line.
+          // The lines must sit directly in one list item of this list, all below the item's first line.
           const d = $from.depth - 1
-          const inOne = $from.sameParent($to) && $from.parent.isTextblock
-          if (inOne && d > 0 && $from.node(d).type.name === item && $from.node(d - 1).type.name === list && $from.index(d) > 0) {
-            if (dispatch) {
-              const itemNode = $from.node(d)
+          if (d > 0 && $from.parent.isTextblock && $to.parent.isTextblock && $from.node(d) === $to.node(d) && $from.start(d) === $to.start(d)) {
+            const itemNode = $from.node(d)
+            if (itemNode.type.name === item && $from.node(d - 1).type.name === list && $from.index(d) > 0) {
+              const lines: number[] = []
+              let direct = true
+              state.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+                if (node.isTextblock) {
+                  if (state.doc.resolve(pos).parent !== itemNode) direct = false
+                  else lines.push(pos)
+                }
+                return !node.isTextblock
+              })
               const attrs = item === 'taskItem' ? { ...itemNode.attrs, checked: false } : itemNode.attrs
-              tr.split($from.before($from.depth), 1, [{ type: itemNode.type, attrs }])
-              dispatch(tr.scrollIntoView())
+              const types = [{ type: itemNode.type, attrs }]
+              // Each split starts a new item, which must be able to start with that line (a heading or code block cannot).
+              if (direct && lines.length && lines.every((pos) => canSplit(state.doc, pos, 1, types))) {
+                if (dispatch) {
+                  // From the last line up, so the places of the earlier ones hold.
+                  for (const pos of [...lines].reverse()) tr.split(pos, 1, types)
+                  dispatch(tr.scrollIntoView())
+                }
+                return true
+              }
             }
-            return true
           }
           return commands[toggle]()
         },
@@ -240,6 +256,8 @@ const ListLeave = Extension.create({
       'Mod-Shift-7': press('orderedList'),
       'Mod-Shift-9': press('taskList'),
       Backspace: () => {
+        // Typing "## " under a list and then Backspace gives the characters back first.
+        if (this.editor.commands.undoInputRule()) return true
         const { state, view } = this.editor
         const { selection, doc } = state
         const { $from } = selection
@@ -256,8 +274,8 @@ const ListLeave = Extension.create({
           last = last.lastChild
         }
         const empty = $from.parent.content.size === 0
-        if (!last.isTextblock) {
-          // Never pull the line into the list: select the picture or table (a second Backspace deletes it).
+        if (!last.isTextblock || last.type.spec.code) {
+          // Never pull the line into the list: select the picture, table or code block (a second Backspace deletes it).
           const tr = empty ? state.tr.delete($from.before(), $from.after()) : state.tr
           tr.setSelection(NodeSelection.create(tr.doc, lastPos))
           view.dispatch(tr.scrollIntoView())

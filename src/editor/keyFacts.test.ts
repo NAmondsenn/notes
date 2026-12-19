@@ -147,11 +147,9 @@ describe('key facts', () => {
     ed.commands.toggleKeyFact()
     const facts = readKeyFacts(ed.state.doc)
     expect(facts).toHaveLength(1)
-    const outer = facts[0].content[0]
-    expect(outer.type).toBe('bulletList')
-    const item = outer.content![0]
-    expect(item.content!.map((n) => n.type)).toEqual(['paragraph', 'bulletList'])
-    expect(item.content![1].content![0].content![0].content![0].text).toBe('Child')
+    // One bullet with its sub-bullet: the single outer bullet shows as its content, the sub-bullet stays nested.
+    expect(facts[0].content.map((n) => n.type)).toEqual(['paragraph', 'bulletList'])
+    expect(facts[0].content[1].content![0].content![0].content![0].text).toBe('Child')
   })
 
   test('marked text, a marked picture and marked text in three blocks is one fact with the picture between', () => {
@@ -306,5 +304,69 @@ describe('key facts', () => {
     select(ed, 'and')
     ed.commands.toggleKeyFact()
     expect(texts(ed)).toEqual(['and'])
+  })
+
+  test('a code block inside a marked chunk stays in the fact and shows in it', () => {
+    const ed = make('<p>The loop:</p><pre><code>for (;;) {}</code></pre><p>runs n times.</p>')
+    ed.commands.selectAll()
+    ed.commands.toggleKeyFact()
+    const facts = readKeyFacts(ed.state.doc)
+    expect(facts).toHaveLength(1)
+    expect(facts[0].content.map((n) => n.type)).toEqual(['paragraph', 'codeBlock', 'paragraph'])
+    expect(keyFactText(facts[0])).toBe('The loop: for (;;) {} runs n times.')
+  })
+
+  test('a display formula inside a marked chunk stays in the fact', () => {
+    const ed = make('<p>Area:</p><div data-math-block="x^2"></div><p>for a square.</p>')
+    ed.commands.selectAll()
+    ed.commands.toggleKeyFact()
+    const facts = readKeyFacts(ed.state.doc)
+    expect(facts).toHaveLength(1)
+    expect(facts[0].content.map((n) => n.type)).toEqual(['paragraph', 'mathBlock', 'paragraph'])
+  })
+
+  test('a code block alone never starts a fact', () => {
+    const ed = make('<pre><code>x</code></pre><p>plain</p>')
+    select(ed, 'plain')
+    ed.commands.toggleKeyFact()
+    const facts = readKeyFacts(ed.state.doc)
+    expect(facts).toHaveLength(1)
+    expect(facts[0].content.map((n) => n.type)).toEqual(['paragraph'])
+  })
+
+  test('a phrase marked in a bullet or a sub-bullet is shown as its own line, without wrapper bullets', () => {
+    const ed = make('<ul><li><p>Top</p><ul><li><p>a deep word here</p></li></ul></li></ul>')
+    select(ed, 'deep')
+    ed.commands.toggleKeyFact()
+    expect(readKeyFacts(ed.state.doc)[0].content).toEqual([{ type: 'paragraph', content: [{ type: 'text', text: 'deep' }] }])
+    const top = make('<ul><li><p>Top word</p></li></ul>')
+    select(top, 'Top')
+    top.commands.toggleKeyFact()
+    expect(readKeyFacts(top.state.doc)[0].content.map((n) => n.type)).toEqual(['paragraph'])
+  })
+
+  test('a chunk across several bullets keeps its bullets', () => {
+    const ed = make('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+    ed.commands.selectAll()
+    ed.commands.toggleKeyFact()
+    const [list] = readKeyFacts(ed.state.doc)[0].content
+    expect(list.type).toBe('bulletList')
+    expect(list.content).toHaveLength(2)
+  })
+
+  test('a fact that starts partway down a numbered list keeps its real numbers', () => {
+    const ed = make('<ol><li><p>one</p></li><li><p>two</p></li><li><p>three</p></li><li><p>four</p></li></ol>')
+    let a = -1
+    let b = -1
+    ed.state.doc.descendants((n, pos) => {
+      if (n.isText && n.text === 'three') a = pos
+      if (n.isText && n.text === 'four') b = pos + 4
+    })
+    ed.view.dispatch(ed.state.tr.setSelection(TextSelection.create(ed.state.doc, a, b)))
+    ed.commands.toggleKeyFact()
+    const [list] = readKeyFacts(ed.state.doc)[0].content
+    expect(list.type).toBe('orderedList')
+    expect(list.attrs?.start).toBe(3)
+    expect(list.content).toHaveLength(2)
   })
 })

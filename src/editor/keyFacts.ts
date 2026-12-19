@@ -1,5 +1,5 @@
 import { Mark, mergeAttributes, type Editor, type JSONContent } from '@tiptap/core'
-import type { Node as PMNode, MarkType } from '@tiptap/pm/model'
+import type { Node as PMNode, MarkType, ResolvedPos } from '@tiptap/pm/model'
 import { NodeSelection, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
 
 declare module '@tiptap/core' {
@@ -22,14 +22,9 @@ export interface KeyFactItem {
   from: number
   to: number
   heading: string | null
-  /** The fact is one picture and nothing else, wherever it sits (under a bullet, in a quote). */
+  /** The fact is one picture and nothing else, wherever it sits (under a bullet, in a quote): it is selected as a picture. */
   picture: boolean
   content: JSONContent[]
-}
-
-/** Whether a fact is just one picture, so it is selected as a picture rather than as text. */
-export function isLonePicture(item: KeyFactItem): boolean {
-  return item.picture
 }
 
 /**
@@ -171,6 +166,8 @@ export function readKeyFacts(doc: PMNode): KeyFactItem[] {
       else close()
       return
     }
+    // Code blocks and display formulas cannot carry the mark: inside a fact they join it, and they never start or end one.
+    if (node.type.spec.code) return
     if (node.isTextblock) {
       node.forEach((child, offset) => {
         const at = pos + 1 + offset
@@ -188,11 +185,7 @@ export function readKeyFacts(doc: PMNode): KeyFactItem[] {
       if (node.type.name === 'heading') heading = node.textContent.trim() || heading
       return
     }
-    if (node.isLeaf) {
-      // A picture-like block with content (a typeset formula) that is not marked ends the fact.
-      if (node.type.name !== 'horizontalRule') close()
-      return
-    }
+    if (node.isLeaf) return
     const table = TABLE_PARTS.has(node.type.name)
     if (table) close()
     node.forEach((child, offset) => walk(child, pos + (node === doc ? 0 : 1) + offset))
@@ -205,12 +198,54 @@ export function readKeyFacts(doc: PMNode): KeyFactItem[] {
 
 function makeItem(doc: PMNode, span: { from: number; to: number; heading: string | null }): KeyFactItem | null {
   const content = (doc.slice(span.from, span.to, true).content.toJSON() as JSONContent[] | null) ?? []
-  const cleaned = clean(content)
+  numberFromStart(doc.resolve(span.from), content)
+  const cleaned = collapse(clean(content))
   // A fact of nothing but spaces is a slip, not a fact.
   if (!cleaned.length) return null
   const first = doc.nodeAt(span.from)
   const picture = first?.type.name === 'image' && span.to === span.from + first.nodeSize
   return { from: span.from, to: span.to, heading: span.heading, picture, content: cleaned }
+}
+
+/** A slice opens at its start inside the lists it was cut from; a numbered one keeps counting from the item it was cut at. */
+function numberFromStart($from: ResolvedPos, content: JSONContent[]) {
+  let node: JSONContent | undefined = content[0]
+  for (let depth = 1; node && depth <= $from.depth; depth++) {
+    const real = $from.node(depth)
+    if (real.type.name === 'orderedList') {
+      node.attrs = { ...node.attrs, start: ((real.attrs.start as number | undefined) ?? 1) + $from.index(depth) }
+    }
+    node = node.content?.[0]
+  }
+}
+
+const PLAIN_LISTS = new Set(['bulletList', 'orderedList'])
+const isList = (n: JSONContent | undefined) => n != null && PLAIN_LISTS.has(n.type ?? '')
+
+/**
+ * A fact cut from inside a list comes wrapped in the bullets above it, which have no text of their own here.
+ * Those wrappers go, so a phrase in a sub-bullet shows as its own line; a bullet that holds only a list is
+ * marked bare, so it shows no bullet of its own.
+ */
+function collapse(content: JSONContent[]): JSONContent[] {
+  let out = content
+  while (out.length === 1 && isList(out[0]) && out[0].content?.length === 1) {
+    const item = out[0].content[0]
+    const inner = item.content ?? []
+    if (inner.length === 1 && isList(inner[0])) out = inner
+    else if (out[0].type === 'bulletList') {
+      out = inner
+      break
+    } else break
+  }
+  return out.map(bare)
+}
+
+function bare(node: JSONContent): JSONContent {
+  if (!node.content) return node
+  const content = node.content.map(bare)
+  if (node.type === 'listItem' && content.length === 1 && isList(content[0])) return { ...node, attrs: { bare: true }, content }
+  return { ...node, content }
 }
 
 /** What the page keeps of a fact: no stray spaces or empty lines, only the marks it can show, pictures by address. */
@@ -300,7 +335,7 @@ export function keyFactText(item: KeyFactItem): string {
 export function selectKeyFact(editor: Editor, item: KeyFactItem, focus: boolean) {
   const chain = editor.chain()
   if (focus) chain.focus(undefined, { scrollIntoView: false })
-  if (isLonePicture(item)) chain.setNodeSelection(item.from).run()
+  if (item.picture) chain.setNodeSelection(item.from).run()
   else {
     chain.run()
     const { doc, tr } = editor.state

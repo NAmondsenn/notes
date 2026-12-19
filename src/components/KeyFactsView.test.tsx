@@ -59,4 +59,18 @@ describe('KeyFactsBlock', () => {
     expect(host.querySelector('img')).toBeNull()
     expect(host.textContent).toContain('Picture still on its way to this device')
   })
+
+  test('code blocks and display formulas inside a fact are shown, and a bare bullet has its own class', () => {
+    show({
+      ...fact,
+      content: [
+        { type: 'codeBlock', content: [{ type: 'text', text: 'x = 1' }] },
+        { type: 'mathBlock', attrs: { tex: 'x^2' } },
+        { type: 'bulletList', content: [{ type: 'listItem', attrs: { bare: true }, content: [{ type: 'bulletList', content: [{ type: 'listItem', content: [text('in')] }] }] }] },
+      ],
+    })
+    expect(host.querySelector('pre')?.textContent).toBe('x = 1')
+    expect(host.querySelector('.kf-math')?.textContent).toBe('x^2')
+    expect(host.querySelector('li.kf-bare')).not.toBeNull()
+  })
 })

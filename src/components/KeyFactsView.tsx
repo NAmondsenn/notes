@@ -8,7 +8,7 @@ import { folderPath, subtreeIds } from '../lib/folders'
 import type { Library } from '../lib/library'
 import type { NoteMeta, Notebook } from '../lib/types'
 import { extensions } from '../editor/extensions'
-import { isLonePicture, readKeyFacts, type KeyFactItem } from '../editor/keyFacts'
+import { readKeyFacts, type KeyFactItem } from '../editor/keyFacts'
 import { DemoTopButton } from './DemoSignIn'
 
 let schema: Schema | null = null
@@ -137,7 +137,7 @@ export function KeyFactsView({
                         {fact.heading && fact.heading !== group.facts[index - 1]?.heading && (
                           <li className="kf-heading">{fact.heading}</li>
                         )}
-                        <li className="kf-item">
+                        <li className={fact.content[0]?.type === 'bulletList' || fact.content[0]?.type === 'orderedList' ? 'kf-item starts-list' : 'kf-item'}>
                           <KeyFactsBlock fact={fact} onOpen={() => onOpenFact(group.note.id, index)} />
                         </li>
                       </Fragment>
@@ -172,9 +172,8 @@ const TAGS: Record<string, string> = {
 
 /** One fact, shown the way it looks in the note: its lines, bullets and pictures in their places. */
 export function KeyFactsBlock({ fact, onOpen }: { fact: KeyFactItem; onOpen: () => void }) {
-  const picture = isLonePicture(fact)
   return (
-    <button type="button" className={picture ? 'kf-fact is-picture' : 'kf-fact'} title="Show in the note" onClick={onOpen}>
+    <button type="button" className="kf-fact" title="Show in the note" onClick={onOpen}>
       <Nodes nodes={fact.content} />
     </button>
   )
@@ -204,8 +203,9 @@ function Node({ node }: { node: JSONContent }) {
     case 'hardBreak':
       return <br />
     case 'mathInline':
-    case 'mathBlock':
       return <>{String(node.attrs?.tex ?? '')}</>
+    case 'mathBlock':
+      return <div className="kf-math">{String(node.attrs?.tex ?? '')}</div>
     case 'image': {
       const src = String(node.attrs?.src ?? '')
       return src.startsWith(ASSET_PREFIX) ? (
@@ -232,7 +232,7 @@ function Node({ node }: { node: JSONContent }) {
         </li>
       )
     case 'listItem':
-      return <li>{kids}</li>
+      return <li className={node.attrs?.bare ? 'kf-bare' : undefined}>{kids}</li>
     case 'codeBlock':
       return <pre>{kids}</pre>
     default:
