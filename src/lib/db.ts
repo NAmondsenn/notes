@@ -130,9 +130,17 @@ export const store = {
     if (open) (await open.catch(() => null))?.close()
   },
 
-  /** Whether the server has this record: it has accepted it from this device, or sent it here, at least once. */
+  /**
+   * Whether the server has this record, as far as this device can tell: it has accepted it from here or sent it here, or
+   * nothing of it is waiting to be sent. Only a record never seen by the server and still queued counts as not there: a
+   * device whose sync records were cleared (a reset, or an older version of Notes) keeps none for notes that are long
+   * on the server.
+   */
   async onServer(kind: RecordKind, id: string): Promise<boolean> {
-    return (await (await db()).get('synced', keyOf(kind, id))) !== undefined
+    const d = await db()
+    const key = keyOf(kind, id)
+    if ((await d.get('synced', key)) !== undefined) return true
+    return (await d.get('outbox', key)) === undefined
   },
 
   /** How many changes are waiting to be sent to the server. */

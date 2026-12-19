@@ -90,11 +90,25 @@ export function applyTidal(next: TidalState, ticket: number = tidalTicket()) {
   if (isLatest(ticket)) publish({ data: next, reachable: true, syncedAt: Date.now() })
 }
 
+// The first ask usually goes out as the page opens, before it knows its account, and so asks nothing: ask again
+// shortly, a few times, rather than wait a whole poll (the Tidal button and "Test me on this" wait on it).
+const EARLY_TRIES = 10
+const EARLY_MS = 1000
+let earlyTries = 0
+
 async function load() {
   const ticket = tidalTicket()
   try {
     const res = await serverFetch('/tidal')
-    if (!res) return isLatest(ticket) && publish({ data: null })
+    if (!res) {
+      if (stopPolling && earlyTries < EARLY_TRIES) {
+        earlyTries++
+        window.setTimeout(() => {
+          if (stopPolling) void load()
+        }, EARLY_MS)
+      }
+      return isLatest(ticket) && publish({ data: null })
+    }
     if (res.ok) applyTidal(await res.json(), ticket)
     else if (isLatest(ticket)) publish(res.status === 401 || res.status === 404 ? { reachable: false, data: null } : { reachable: false })
   } catch {

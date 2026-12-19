@@ -1074,6 +1074,11 @@ button.fc-row:hover {
   color: var(--ink);
 }
 
+/* A menu item that opens a page is a link: it looks like the others. */
+a.menu-item {
+  text-decoration: none;
+}
+
 .menu-item:hover:not(:disabled) {
   background: var(--hover);
 }
