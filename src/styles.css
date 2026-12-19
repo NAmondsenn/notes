@@ -3912,6 +3912,10 @@ kbd {
   background: var(--accent);
 }
 
+.kf-item + .kf-item {
+  margin-top: 12px;
+}
+
 .kf-item.starts-list::before {
   display: none;
 }
