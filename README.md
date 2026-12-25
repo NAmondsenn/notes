@@ -26,6 +26,7 @@ Notes is a self-hosted word processor for organised notes. It runs in any browse
 - [API overview](#api-overview)
 - [Security and privacy](#security-and-privacy)
 - [Versioning](#versioning)
+- [Licence](#licence)
 
 ## Features
 
@@ -566,3 +567,7 @@ For Tidal, from this machine only, with Notes' key (`Authorization: Bearer <TIDA
 ## Versioning
 
 Notes follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The current version is **1.0.0**, as `package.json` says. Every release is recorded in [CHANGELOG.md](CHANGELOG.md), and each release's notes are in [`docs/release-notes/`](docs/release-notes/).
+
+## Licence
+
+Notes is released under the [MIT Licence](LICENSE): use it, change it and share it, as long as the copyright notice stays with it. The packages it is built with keep their own licences.
